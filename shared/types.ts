@@ -122,7 +122,10 @@ export interface Question {
   title: string
   body: string
   image: string
+  audio?: string // звук к вопросу: играет на экране
   answer: string
+  answerImage?: string // картинка к ответу
+  answerAudio?: string // звук к ответу
   points: number
   modifier: string // Modifier или 'k:<id>' вида из библиотеки
   hint: string
@@ -138,8 +141,16 @@ export function bonusOf(q: Pick<Question, 'bonus'>): number {
   return Number.isFinite(n) ? Math.max(-BONUS_MAX, Math.min(BONUS_MAX, n)) : 0
 }
 
-/** В вопросе есть что показать (текст или картинка) */
-export const hasContent = (q: Pick<Question, 'title' | 'body' | 'image'>): boolean => !!(q.title.trim() || q.body.trim() || q.image)
+/** В вопросе есть что показать (текст, картинка или звук) */
+export const hasContent = (q: Pick<Question, 'title' | 'body' | 'image' | 'audio'>): boolean => !!(q.title.trim() || q.body.trim() || q.image || q.audio)
+
+/** У вопроса есть ответ: текст, картинка или звук */
+export const hasAnswer = (q: Pick<Question, 'answer' | 'answerImage' | 'answerAudio'>): boolean => !!(q.answer.trim() || q.answerImage || q.answerAudio)
+
+/** Загруженный файл: только наши /uploads/<имя> */
+export const isUploadUrl = (v: unknown): v is string => typeof v === 'string' && /^\/uploads\/[\w-]+\.[a-z0-9]+$/.test(v)
+export const isAudioUrl = (v: unknown): v is string => isUploadUrl(v) && /\.(mp3|ogg|wav|m4a|flac)$/.test(v)
+export const isImageUrl = (v: unknown): v is string => isUploadUrl(v) && /\.(jpg|png|webp|gif)$/.test(v)
 
 export interface Theme {
   id: string
@@ -204,7 +215,7 @@ export function uid(len = 10): string {
 }
 
 export function emptyQuestion(points = DEFAULT_POINTS_STEP): Question {
-  return { id: uid(), title: '', body: '', image: '', answer: '', points, modifier: 'none', hint: '' }
+  return { id: uid(), title: '', body: '', image: '', audio: '', answer: '', answerImage: '', answerAudio: '', points, modifier: 'none', hint: '' }
 }
 
 export function emptyTheme(): Theme {
@@ -240,7 +251,7 @@ export function validateGame(title: string, data: GameData): string[] {
         const pureBonus = !!info?.rules.bonus && !hasContent(q)
         if (!pureBonus) {
           if (!hasContent(q)) errs.push(`${qn}: пустой вопрос`)
-          if (!q.answer.trim()) errs.push(`${qn}: нет ответа`)
+          if (!hasAnswer(q)) errs.push(`${qn}: нет ответа`)
         }
         if (r.kind === 'normal' && (!Number.isFinite(q.points) || q.points <= 0)) errs.push(`${qn}: баллы должны быть больше нуля`)
         if (r.kind === 'final' || !q.modifier || q.modifier === 'none') return
@@ -296,11 +307,14 @@ export interface QuestionView {
   title: string | null
   body: string | null
   image: string | null
+  audio: string | null
   points: number // номинал
   value: number // сколько стоит ответ сейчас: с учётом ставки и множителя
   modifier: string
   kind: KindInfo | null
   answer: string | null
+  answerImage: string | null
+  answerAudio: string | null
   hint: string | null
   step: QStep
   answering: string | null
@@ -323,7 +337,10 @@ export interface FinalView {
   step: FStep
   themes: { title: string; available: boolean }[]
   themeIdx: number | null
-  question: { title: string | null; body: string | null; image: string | null; answer: string | null } | null
+  question: {
+    title: string | null; body: string | null; image: string | null; audio: string | null
+    answer: string | null; answerImage: string | null; answerAudio: string | null
+  } | null
   participants: string[]
   betsIn: string[]
   answersIn: string[]
@@ -353,7 +370,11 @@ export interface SessionView {
   scoreLog: { id: string; playerId: string; delta: number; reason: string; at: number; undone: boolean }[]
   questionNo: number
   totalQuestions: number
+  media: MediaCmd | null // последняя команда ведущего для звука на экране
 }
+
+/** Управление звуком на экране с пульта ведущего. seq растёт с каждой командой */
+export interface MediaCmd { seq: number; cmd: 'play' | 'pause' | 'restart'; track: 'q' | 'a' }
 
 export type ClientMsg =
   | { t: 'hello'; role: 'host'; sessionId: string; hostToken: string }

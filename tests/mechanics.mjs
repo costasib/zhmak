@@ -1070,6 +1070,65 @@ test('Модификатор «± баллы»: бонус и штраф заб�
   for (const c of [screen, host, ...Object.values(pl)]) c.close()
 })
 
+test('REST: загрузка звука и отдача по частям (Range)', async () => {
+  const up = async (bytes, name, type) => {
+    const fd = new FormData(); fd.append('file', new Blob([bytes], { type }), name)
+    return api('/api/upload', { method: 'POST', body: fd })
+  }
+  const mp3 = Buffer.concat([Buffer.from('ID3'), Buffer.from([3, 0, 0, 0, 0, 0, 0]), Buffer.alloc(90, 7)]) // 100 байт
+  const r = await up(mp3, 'a.mp3', 'audio/mpeg')
+  ok(r.status === 200 && /^\/uploads\/[\w-]+\.mp3$/.test(r.json?.url) && r.json?.kind === 'audio', 'mp3 загружается как звук')
+  const full = await fetch(BASE + r.json.url)
+  ok(full.status === 200 && full.headers.get('content-type') === 'audio/mpeg' && full.headers.get('accept-ranges') === 'bytes', 'mp3 отдаётся с audio/mpeg и Accept-Ranges')
+  const part = await fetch(BASE + r.json.url, { headers: { range: 'bytes=10-19' } })
+  const pb = Buffer.from(await part.arrayBuffer())
+  ok(part.status === 206 && part.headers.get('content-range') === 'bytes 10-19/100' && pb.length === 10 && pb.equals(mp3.subarray(10, 20)), 'Range: нужный кусок, 206')
+  const tail = await fetch(BASE + r.json.url, { headers: { range: 'bytes=-4' } })
+  ok(tail.status === 206 && Buffer.from(await tail.arrayBuffer()).equals(mp3.subarray(96)), 'Range: последние N байт')
+  eq((await fetch(BASE + r.json.url, { headers: { range: 'bytes=500-' } })).status, 416, 'Range за пределами файла — 416')
+  const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVEfmt '), Buffer.alloc(20)])
+  const w = await up(wav, 'a.wav', 'audio/wav')
+  ok(w.status === 200 && w.json.url.endsWith('.wav'), 'wav загружается')
+  eq((await fetch(BASE + w.json.url)).headers.get('content-type'), 'audio/wav', 'wav отдаётся как audio/wav')
+  eq((await up(Buffer.from('просто текст, не звук'), 'x.mp3', 'audio/mpeg')).status, 400, 'текст под видом mp3 отклонён')
+})
+
+test('Картинка и звук ответа, звук вопроса, управление звуком', async () => {
+  const data = gameData()
+  const t2 = data.rounds[0].themes[0]
+  t2.questions[0] = { ...t2.questions[0], audio: '/uploads/q1.mp3', answer: '', answerImage: '/uploads/a1.png', answerAudio: '/uploads/a1.mp3' }
+  t2.questions[1] = { ...t2.questions[1], audio: 'http://evil.example/x.mp3', answerImage: '/uploads/../../etc/passwd', answerAudio: '/uploads/pic.png' }
+  const S = await setupSession(api, ['Аня', 'Боря'], data)
+  const { host, pl, gid } = S
+  const g = await api(`/api/games/${gid}`)
+  const [q1, q2] = g.json.data.rounds[0].themes[0].questions
+  ok(q1.audio === '/uploads/q1.mp3' && q1.answerImage === '/uploads/a1.png' && q1.answerAudio === '/uploads/a1.mp3', 'файлы ответа и звук вопроса сохраняются')
+  ok(q2.audio === '' && q2.answerImage === '' && q2.answerAudio === '', 'чужие ссылки и неверные типы файлов отброшены')
+  // ответ без текста, но с картинкой — игра опубликована (setupSession упал бы иначе)
+  const screen = client({ role: 'screen', code: S.code }); await screen.ready
+  await step(host, 'start')
+  await step(host, 'media', { cmd: 'play', track: 'q' })
+  ok(host.errors.includes('Сейчас нет вопроса'), 'звук нельзя включить без вопроса')
+  await step(host, 'open', { qid: 'n1' })
+  eq(screen.state.q.audio, '/uploads/q1.mp3', 'экран получает звук вопроса')
+  ok(screen.state.q.answerImage === null && screen.state.q.answerAudio === null, 'экран не видит картинку и звук ответа до раскрытия')
+  ok(pl['Аня'].state.q.answerImage === null && pl['Аня'].state.q.answerAudio === null, 'игрок не видит картинку и звук ответа до раскрытия')
+  ok(host.state.q.answerImage === '/uploads/a1.png' && host.state.q.answerAudio === '/uploads/a1.mp3', 'ведущий видит картинку и звук ответа')
+  await step(host, 'media', { cmd: 'play', track: 'q' })
+  ok(screen.state.media?.cmd === 'play' && screen.state.media.track === 'q', 'команда звука дошла до экрана')
+  const seq = screen.state.media.seq
+  await step(host, 'media', { cmd: 'pause', track: 'q' })
+  ok(screen.state.media.seq === seq + 1 && screen.state.media.cmd === 'pause', 'каждая команда — новый номер')
+  eq(pl['Аня'].state.media, null, 'игрокам команды звука не уходят')
+  await step(host, 'media', { cmd: 'boom', track: 'q' })
+  ok(host.errors.includes('Неизвестная команда'), 'неизвестная команда отклонена')
+  await step(pl['Аня'], 'media', { cmd: 'play', track: 'q' })
+  ok(pl['Аня'].errors.length > 0, 'игрок не управляет звуком')
+  await step(host, 'reveal')
+  ok(screen.state.q.answerImage === '/uploads/a1.png' && screen.state.q.answerAudio === '/uploads/a1.mp3' && screen.state.q.answer === '', 'после раскрытия экран видит картинку и звук ответа')
+  for (const c of [screen, host, ...Object.values(pl)]) c.close()
+})
+
 test('Перезапуск сервера: состояние восстанавливается', async () => {
   const S = await setupSession(api)
   const { host, pl, id } = S

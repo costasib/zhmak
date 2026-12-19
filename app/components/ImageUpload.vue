@@ -1,5 +1,6 @@
 <script setup lang="ts">
 const model = defineModel<string>({ default: '' })
+const props = defineProps<{ placeholder?: string }>()
 const busy = ref(false)
 const err = ref('')
 const over = ref(false)
@@ -56,7 +57,7 @@ defineExpose({ upload })
       </div>
     </template>
     <div v-else class="muted small center" style="cursor:pointer" @click="input?.click()">
-      {{ busy ? 'Загружаю…' : 'Картинка: перетащите сюда, вставьте Ctrl+V в описание или нажмите' }}
+      {{ busy ? 'Загружаю…' : (props.placeholder || 'Картинка: перетащите сюда, вставьте Ctrl+V в описание или нажмите') }}
     </div>
     <div v-if="err" class="badge red">{{ err }}</div>
     <input ref="input" type="file" accept="image/*" hidden @change="upload(($event.target as HTMLInputElement).files?.[0]); ($event.target as HTMLInputElement).value = ''">

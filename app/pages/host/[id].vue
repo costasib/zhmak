@@ -181,8 +181,9 @@ const showLog = ref(false)
             <span class="muted small">вопрос {{ s.questionNo }} / {{ s.totalQuestions }}</span>
           </div>
           <QuestionContent :title="q.title" :body="q.body" :image="q.image" size="host" />
+          <HostAudio :question="q.audio" :answer="q.answerAudio" @cmd="act('media', $event)" />
           <div v-if="q.kind" class="small muted">{{ q.kind.help || '' }}<span v-if="q.kind.custom"> · правила: {{ describeRules(q.kind.rules) }}</span></div>
-          <div class="ans">Ответ: <b>{{ q.answer }}</b></div>
+          <div class="ans"><AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" size="host" /></div>
           <div v-if="q.kind?.rules.hint" class="small">💡 Подсказка: {{ q.hint }}
             <button v-if="q.step !== 'revealed' && q.step !== 'grab'" class="btn sm" @click="act('showHint')">Показать всем</button>
           </div>
@@ -242,7 +243,7 @@ const showLog = ref(false)
           <div class="row">
             <button v-if="q.step !== 'revealed' && q.step !== 'swapping'" class="btn" @click="act('reveal')">Показать ответ</button>
             <button v-if="q.blocked.length" class="btn" @click="act('unblock')">Сбросить блок ({{ q.blocked.length }})</button>
-            <button v-if="q.step === 'revealed' && (q.title || q.body || q.image)" class="btn sm ghost" @click="act('reopen')">Переоткрыть нажатия</button>
+            <button v-if="q.step === 'revealed' && (q.title || q.body || q.image || q.audio)" class="btn sm ghost" @click="act('reopen')">Переоткрыть нажатия</button>
             <span class="spacer" />
             <button class="btn" @click="act('close')">← К таблице</button>
             <button class="btn primary" @click="act('next')">Следующий →</button>
@@ -280,7 +281,8 @@ const showLog = ref(false)
             <div>Тема: <b>{{ f.themes[f.themeIdx!]?.title }}</b></div>
             <div v-if="f.question" class="col" style="gap:6px">
               <QuestionContent :title="f.question.title" :body="f.question.body" :image="f.question.image" size="host" />
-              <div class="ans">Ответ: <b>{{ f.question.answer }}</b></div>
+              <HostAudio :question="f.question.audio" :answer="f.question.answerAudio" @cmd="act('media', $event)" />
+              <div class="ans"><AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" size="host" /></div>
             </div>
             <table class="ftable">
               <thead><tr><th>Игрок</th><th>Счёт</th><th>Ставка</th><th>Ответ</th><th>Вердикт</th><th /></tr></thead>
