@@ -34,8 +34,10 @@ npm run dev          # http://localhost:3000, телефоны в той же Wi
    ```
    Caddy сам выпустит HTTPS-сертификат.
 3. Данные (БД и картинки) — в `./data`. Бэкап: скопировать папку `data` (например, по cron раз в сутки).
-4. После регистрации своего аккаунта можно закрыть регистрацию: раскомментировать `ZHMAK_REGISTRATION=closed`
-   в `docker-compose.yml` и перезапустить.
+4. После регистрации своего аккаунта можно закрыть регистрацию: добавить `ZHMAK_REGISTRATION=closed`
+   в файл `.env` рядом с `docker-compose.yml` и выполнить `docker compose up -d`.
+5. Автодеплой: `.github/workflows/deploy.yml` на каждый push в `main` прогоняет тесты и по SSH запускает
+   на сервере `/usr/local/bin/zhmak-deploy` (секреты `DEPLOY_SSH_KEY`, `DEPLOY_HOST`, `DEPLOY_KNOWN_HOSTS`).
 
 ### Переменные окружения
 
