@@ -43,7 +43,7 @@ function apiClient() {
 const allMessages = []
 function client(hello) {
   const ws = new WebSocket(WS)
-  const c = { ws, state: null, msgs: [], errors: [], welcome: null, kicked: false, closed: false }
+  const c = { ws, state: null, msgs: [], errors: [], welcome: null, kicked: false, closed: false, pongs: new Map() }
   c.ready = new Promise((res) => {
     ws.onopen = () => { if (hello) ws.send(JSON.stringify({ t: 'hello', ...hello })); res() }
   })
@@ -55,15 +55,31 @@ function client(hello) {
     if (m.t === 'error') c.errors.push(m.msg)
     if (m.t === 'welcome') c.welcome = m
     if (m.t === 'kicked') c.kicked = true
+    if (m.t === 'pong' && c.pongs.has(m.c)) { c.pongs.get(m.c)(); c.pongs.delete(m.c) }
   }
   ws.onclose = () => { c.closed = true }
   c.raw = obj => ws.send(JSON.stringify(obj))
   c.act = (a, p, id) => ws.send(JSON.stringify({ t: 'act', id: id ?? Math.random().toString(36).slice(2), a, p }))
   c.close = () => ws.close()
+  // Сервер обрабатывает сообщения сокета по порядку и рассылает состояние синхронно,
+  // поэтому pong приходит уже после того, как предыдущее действие применено и разослано.
+  c.sync = (timeout = 5000) => new Promise((res) => {
+    if (ws.readyState !== WebSocket.OPEN) return res()
+    const n = ++pingSeq
+    const t = setTimeout(() => { c.pongs.delete(n); res() }, timeout)
+    c.pongs.set(n, () => { clearTimeout(t); res() })
+    ws.send(JSON.stringify({ t: 'ping', c: n }))
+  })
   return c
 }
 const settle = (ms = 120) => sleep(ms)
-async function step(cl, a, p, ms = 120) { cl.act(a, p); await sleep(ms) }
+let pingSeq = 0
+// Ждём и подтверждения от сервера (на медленных CI-машинах 120 мс бывает мало), и паузу — на неё опираются тесты с таймерами
+async function step(cl, a, p, ms = 120) {
+  cl.act(a, p)
+  await Promise.all([cl.sync(), sleep(ms)])
+  await sleep(20) // рассылка другим сокетам ушла раньше pong, но доставляется по своему соединению
+}
 
 // ---------- Подготовка игры ----------
 const Q = (id, points, modifier = 'none', extra = {}) => ({ id, title: `Вопрос ${id}`, body: '', image: '', answer: `Ответ ${id}`, points, modifier, hint: '', ...extra })
