@@ -1,0 +1,26 @@
+{
+  "name": "zhmak",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nuxt dev --host",
+    "build": "nuxt build",
+    "start": "node .output/server/index.mjs",
+    "postinstall": "nuxt prepare",
+    "test": "nuxt build && node tests/mechanics.mjs"
+  },
+  "dependencies": {
+    "dompurify": "^3.4.17",
+    "marked": "^18.1.3",
+    "nuxt": "^4.6.4",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.45",
+    "vue-router": "^5.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/qrcode": "^1.5.6",
+    "typescript": "^6.0.3",
+    "vue-tsc": "^3.3.14"
+  }
+}
