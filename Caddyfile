@@ -1,7 +1,7 @@
 {$DOMAIN} {
 	encode gzip
 	request_body {
-		max_size 6MB
+		max_size 22MB
 	}
 	header {
 		X-Content-Type-Options nosniff

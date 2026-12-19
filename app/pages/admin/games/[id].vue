@@ -2,7 +2,7 @@
 import type { Game, Question, Theme, Round, CustomKind } from '~~/shared/types'
 import {
   MODIFIERS, MAX_ROUNDS, BONUS_MAX, DEFAULT_POINTS_STEP, emptyRound, emptyTheme, emptyQuestion, validateGame, kindInfo, describeRules,
-  bonusOf, hasContent,
+  bonusOf, hasContent, hasAnswer,
 } from '~~/shared/types'
 
 const POINT_PRESETS = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]
@@ -115,12 +115,44 @@ function removeRound(i: number) {
   rs.splice(i, 1)
   roundIdx.value = Math.min(roundIdx.value, rs.length - 1)
 }
-function moveRound(i: number, d: number) {
+/** Переставить раунд i на место j. Финал всегда остаётся последним */
+function placeRound(i: number, j: number) {
   const rs = game.value!.data.rounds
+  if (i === j || !rs[i] || j < 0 || j >= rs.length) return
+  const hasFinal = rs[rs.length - 1]!.kind === 'final'
+  if (hasFinal && (rs[i]!.kind === 'final' || j === rs.length - 1)) return
+  const cur = rs[roundIdx.value]?.id
+  const [r] = rs.splice(i, 1)
+  rs.splice(j, 0, r!)
+  roundIdx.value = Math.max(0, rs.findIndex(x => x.id === cur))
+}
+function moveRound(i: number, d: number) { placeRound(i, i + d) }
+const isFinalIdx = (i: number) => game.value?.data.rounds[i]?.kind === 'final'
+const canMoveRound = (i: number, d: number) => {
+  const rs = game.value?.data.rounds ?? []
   const j = i + d
-  if (j < 0 || j >= rs.length) return
-  ;[rs[i], rs[j]] = [rs[j]!, rs[i]!]
-  roundIdx.value = j
+  return j >= 0 && j < rs.length && !isFinalIdx(i) && !isFinalIdx(j)
+}
+
+// drag & drop раундов (вкладки)
+const dragRound = ref<number | null>(null)
+const overRound = ref<number | null>(null)
+function roundDragStart(e: DragEvent, i: number) {
+  if (isFinalIdx(i)) { e.preventDefault(); return }
+  dragRound.value = i
+  e.dataTransfer?.setData('text/plain', '')
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+}
+function roundDragOver(i: number) {
+  if (dragRound.value == null) return
+  overRound.value = isFinalIdx(i) ? null : i
+}
+function roundDragEnd() { dragRound.value = null; overRound.value = null }
+function roundDrop(i: number) {
+  const from = dragRound.value
+  roundDragEnd()
+  if (from == null || isFinalIdx(i)) return
+  placeRound(from, i)
 }
 
 // --- темы и вопросы ---
@@ -265,10 +297,14 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
     <!-- Раунды -->
     <div class="row rounds">
       <div
-        v-for="(r, i) in game.data.rounds" :key="r.id" class="rtab" :class="{ active: i === roundIdx, final: r.kind === 'final' }"
+        v-for="(r, i) in game.data.rounds" :key="r.id" class="rtab"
+        :class="{ active: i === roundIdx, final: r.kind === 'final', dragging: dragRound === i, dropping: overRound === i && dragRound != null && dragRound > i, 'dropping-after': overRound === i && dragRound != null && dragRound < i }"
+        :draggable="r.kind !== 'final'" :title="r.kind !== 'final' ? 'Перетащите, чтобы поменять порядок раундов' : 'Финал всегда последний'"
         @click="roundIdx = i"
+        @dragstart="roundDragStart($event, i)" @dragend="roundDragEnd"
+        @dragover.prevent="roundDragOver(i)" @drop.prevent="roundDrop(i)"
       >
-        {{ r.title || `Раунд ${i + 1}` }}
+        <span v-if="r.kind !== 'final'" class="rgrip">⠿</span>{{ r.title || `Раунд ${i + 1}` }}
       </div>
       <button v-if="game.data.rounds.length < MAX_ROUNDS" class="btn sm" @click="addRound('normal')">+ Раунд</button>
       <button v-if="game.data.rounds.length < MAX_ROUNDS && !game.data.rounds.some(r => r.kind === 'final')" class="btn sm" @click="addRound('final')">+ Финал</button>
@@ -279,8 +315,8 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
         <input v-model="round.title" class="input" style="max-width:280px" placeholder="Название раунда" maxlength="100">
         <span v-if="round.kind === 'final'" class="badge mod">Финал: все делают ставки и пишут ответ с телефона</span>
         <span class="spacer" />
-        <button class="btn sm ghost" :disabled="roundIdx === 0" @click="moveRound(roundIdx, -1)">←</button>
-        <button class="btn sm ghost" :disabled="roundIdx === game.data.rounds.length - 1" @click="moveRound(roundIdx, 1)">→</button>
+        <button class="btn sm ghost" :disabled="!canMoveRound(roundIdx, -1)" @click="moveRound(roundIdx, -1)">←</button>
+        <button class="btn sm ghost" :disabled="!canMoveRound(roundIdx, 1)" @click="moveRound(roundIdx, 1)">→</button>
         <button class="btn sm ghost danger" :disabled="game.data.rounds.length <= 1" @click="removeRound(roundIdx)">Удалить раунд</button>
       </div>
       <p v-if="round.kind === 'final'" class="small muted" style="margin:0">
@@ -317,8 +353,9 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
             <span v-if="round.kind === 'normal' && q.modifier !== 'none'" class="badge" :class="modInfo(q.modifier) ? 'mod' : 'red'">
               {{ modInfo(q.modifier)?.short ?? 'вид не найден' }}<template v-if="isBonus(q) && bonusOf(q)"> {{ fmtScore(bonusOf(q)) }}</template>
             </span>
-            <span v-if="!q.answer && !pureBonus(q)" class="badge red">нет ответа</span>
-            <span v-if="q.image" class="small muted">🖼</span>
+            <span v-if="!hasAnswer(q) && !pureBonus(q)" class="badge red">нет ответа</span>
+            <span v-if="q.image || q.answerImage" class="small muted">🖼</span>
+            <span v-if="q.audio || q.answerAudio" class="small muted">🔊</span>
           </div>
           <div v-if="openQ === q.id" class="col qbody">
             <div class="row">
@@ -341,9 +378,14 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
               <textarea v-else v-model="q.body" class="input" rows="4" placeholder="Полный текст вопроса" @paste="onPaste(q, $event)" />
             </label>
             <ImageUpload :ref="(el: any) => { if (el) uploaders[q.id] = el }" v-model="q.image" />
+            <AudioUpload v-model="q.audio" placeholder="🔊 Звук к вопросу (играет на экране): перетащите сюда или нажмите — MP3, M4A, OGG, WAV до 20 МБ" />
             <label class="field">Правильный ответ (видит только ведущий до раскрытия)
-              <input v-model="q.answer" class="input" maxlength="2000">
+              <input v-model="q.answer" class="input" maxlength="2000" :placeholder="q.answerImage || q.answerAudio ? 'Можно оставить пустым — ответом будет картинка или звук' : ''">
             </label>
+            <div class="row ansmedia">
+              <div class="grow"><ImageUpload v-model="q.answerImage" placeholder="🖼 Картинка к ответу: перетащите сюда или нажмите" /></div>
+              <div class="grow"><AudioUpload v-model="q.answerAudio" placeholder="🔊 Звук к ответу: перетащите сюда или нажмите" /></div>
+            </div>
             <div v-if="round.kind === 'normal'" class="row" style="align-items:flex-start">
               <label class="field" style="width:260px">Модификатор
                 <select v-model="q.modifier" class="input" @change="onModifierChange(q)">
@@ -411,6 +453,14 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
 .rtab { padding: 8px 14px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); cursor: pointer; font-weight: 600; font-size: 14px; }
 .rtab.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .rtab.final { border-style: dashed; }
+.rtab[draggable="true"] { cursor: grab; }
+.rtab.dragging { opacity: .45; }
+.rtab.dropping { box-shadow: -4px 0 0 var(--accent); }
+.rtab.dropping-after { box-shadow: 4px 0 0 var(--accent); }
+.rgrip { opacity: .5; margin-right: 6px; }
+.ansmedia { align-items: stretch; }
+.ansmedia > .grow { min-width: 240px; }
+.ansmedia :deep(.drop) { height: 100%; justify-content: center; }
 .theme { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .handle { cursor: grab; color: var(--muted); user-select: none; padding: 0 4px; font-size: 18px; }
 .q { border: 1px solid var(--line); border-radius: 10px; background: var(--card); }

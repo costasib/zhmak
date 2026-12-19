@@ -214,7 +214,9 @@ const place = computed(() => {
         <template v-else>
           <div class="big-status center">{{ f.revealed.includes(me.id) ? (f.verdicts[me.id] ? 'Верно!' : 'Неверно') : 'Ведущий проверяет ответы' }}</div>
           <div class="center muted">Ваш ответ: «{{ f.answers[me.id] || '—' }}» · ставка {{ f.bets[me.id] ?? 0 }}</div>
-          <div v-if="f.question?.answer" class="answer">Ответ: <b>{{ f.question.answer }}</b></div>
+          <div v-if="f.question?.answer || f.question?.answerImage || f.question?.answerAudio" class="answer">
+            <AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" size="phone" />
+          </div>
         </template>
       </main>
 
@@ -232,7 +234,9 @@ const place = computed(() => {
           </div>
           <QuestionContent v-if="q.title || q.body || q.image" :title="q.title" :body="q.body" :image="q.image" size="phone" />
           <div v-if="q.hint" class="hint">💡 {{ q.hint }}</div>
-          <div v-if="q.answer" class="answer">Ответ: <b>{{ q.answer }}</b></div>
+          <div v-if="q.answer || q.answerImage || q.answerAudio" class="answer">
+            <AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" size="phone" />
+          </div>
         </section>
         <section v-else class="qinfo center muted">{{ s.phase === 'board' ? 'Ведущий выбирает вопрос' : '' }}</section>
 

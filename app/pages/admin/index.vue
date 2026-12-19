@@ -86,7 +86,7 @@ const fmtDate = (t: number) => new Date(t).toLocaleString('ru-RU', { day: '2-dig
     <div v-if="sessions.length" class="card col">
       <h2>Идут сейчас</h2>
       <div v-for="s in sessions" :key="s.id" class="row item">
-        <div class="grow">
+        <div class="info">
           <b>{{ s.title }}</b>
           <div class="muted small">Код <b class="mono">{{ s.code }}</b> · запущена {{ fmtDate(s.createdAt) }}</div>
         </div>
@@ -109,25 +109,35 @@ const fmtDate = (t: number) => new Date(t).toLocaleString('ru-RU', { day: '2-dig
     <div v-if="!visible.length" class="card muted center">{{ showArchived ? 'Архив пуст' : 'Игр пока нет — создайте первую' }}</div>
 
     <div v-for="g in visible" :key="g.id" class="card row item">
-      <div class="grow">
+      <div class="info">
         <div class="row" style="gap:8px">
-          <NuxtLink :to="`/admin/games/${g.id}`" style="font-weight:700;font-size:17px;color:var(--text)">{{ g.title }}</NuxtLink>
+          <NuxtLink :to="`/admin/games/${g.id}`" class="gtitle">{{ g.title }}</NuxtLink>
           <span class="badge" :class="STATUS[g.status]?.cls">{{ STATUS[g.status]?.label }}</span>
         </div>
         <div class="muted small">Изменена {{ fmtDate(g.updatedAt) }}</div>
       </div>
-      <button v-if="g.status === 'published'" class="btn green" @click="launch(g.id)">▶ Запустить</button>
-      <NuxtLink :to="`/admin/games/${g.id}`" class="btn sm">Редактировать</NuxtLink>
-      <button class="btn sm" @click="clone(g.id)">Копия</button>
-      <button class="btn sm" @click="exportGame(g.id)">Экспорт</button>
-      <button v-if="g.status !== 'archived'" class="btn sm ghost" @click="setStatus(g.id, 'archived')">В архив</button>
-      <button v-else class="btn sm ghost" @click="setStatus(g.id, 'draft')">Вернуть</button>
-      <button class="btn sm ghost danger" @click="remove(g)">Удалить</button>
+      <div class="row actions">
+        <button v-if="g.status === 'published'" class="btn green" @click="launch(g.id)">▶ Запустить</button>
+        <NuxtLink :to="`/admin/games/${g.id}`" class="btn sm">Редактировать</NuxtLink>
+        <button class="btn sm" @click="clone(g.id)">Копия</button>
+        <button class="btn sm" @click="exportGame(g.id)">Экспорт</button>
+        <button v-if="g.status !== 'archived'" class="btn sm ghost" @click="setStatus(g.id, 'archived')">В архив</button>
+        <button v-else class="btn sm ghost" @click="setStatus(g.id, 'draft')">Вернуть</button>
+        <button class="btn sm ghost danger" @click="remove(g)">Удалить</button>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .item { gap: 8px; }
+/* Название с бейджем занимает строку целиком, если рядом не помещается — кнопки переносятся ниже, а не наезжают */
+.info { flex: 1 1 260px; min-width: 0; }
+.gtitle { font-weight: 700; font-size: 17px; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.actions { gap: 6px; }
+@media (max-width: 640px) {
+  .info { flex-basis: 100%; }
+  .actions { width: 100%; }
+}
 .mono { font-family: var(--display); letter-spacing: .1em; color: var(--accent); }
 </style>

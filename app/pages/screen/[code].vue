@@ -33,6 +33,14 @@ const results = computed(() => {
 
 const highlight = computed(() => q.value?.answering ?? q.value?.chooser ?? null)
 
+// Звук текущего вопроса (обычного или финального)
+const sound = computed(() => {
+  const v = s.value
+  if (v?.phase === 'question' && q.value) return { qid: q.value.id, question: q.value.audio, answer: q.value.answerAudio }
+  if (v?.phase === 'final' && f.value?.question) return { qid: `final-${f.value.themeIdx}`, question: f.value.question.audio, answer: f.value.question.answerAudio }
+  return { qid: null, question: null, answer: null }
+})
+
 function toggleFs() {
   if (document.fullscreenElement) document.exitFullscreen()
   else document.documentElement.requestFullscreen().catch(() => {})
@@ -43,6 +51,7 @@ function toggleFs() {
   <div class="tv" @dblclick="toggleFs">
     <div v-if="sock.fatal.value" class="center-msg">{{ sock.fatal.value }}</div>
     <template v-else-if="s">
+      <ScreenAudio :qid="sound.qid" :question="sound.question" :answer="sound.answer" :media="s.media" />
       <div v-if="!sock.connected.value" class="banner">Связь потеряна, переподключаемся…</div>
       <div v-else-if="s.hostOffline" class="banner">Ведущий переподключается…</div>
 
@@ -116,10 +125,13 @@ function toggleFs() {
               <div class="modicon">⚡</div>
               <div class="modword">МОДИФИКАТОР</div>
             </div>
-            <div v-else-if="q.title || q.body || q.image || q.hint || q.answer" :key="q.id" class="qbox pop">
-              <QuestionContent :title="q.title" :body="q.body" :image="q.image" size="tv" />
+            <div v-else-if="q.title || q.body || q.image || q.audio || q.hint || q.answer || q.answerImage || q.answerAudio" :key="q.id" class="qbox pop">
+              <QuestionContent :title="q.title" :body="q.body" :image="q.answerImage ? null : q.image" size="tv" />
+              <div v-if="q.audio && !q.title && !q.body && !q.image" class="listen">🔊 Слушаем…</div>
               <div v-if="q.hint" class="hint pop">💡 {{ q.hint }}</div>
-              <div v-if="q.answer" class="answer pop">Ответ: <b>{{ q.answer }}</b></div>
+              <div v-if="q.answer || q.answerImage || q.answerAudio" class="answer pop">
+                <AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" size="tv" />
+              </div>
             </div>
             <div class="status">
               <div v-if="q.step === 'grab'" class="st grab">Жмите, чтобы забрать!</div>
@@ -142,8 +154,10 @@ function toggleFs() {
               <div class="qmeta"><span class="pts">{{ f.themes[f.themeIdx!]?.title }}</span></div>
               <div v-if="f.step === 'betting'" class="st open">Делаем ставки: {{ f.betsIn.length }} из {{ f.participants.length }}</div>
               <div v-else class="qbox pop">
-                <QuestionContent v-if="f.question" :title="f.question.title" :body="f.question.body" :image="f.question.image" size="tv" />
-                <div v-if="f.question?.answer" class="answer pop">Ответ: <b>{{ f.question.answer }}</b></div>
+                <QuestionContent v-if="f.question" :title="f.question.title" :body="f.question.body" :image="f.question.answerImage ? null : f.question.image" size="tv" />
+                <div v-if="f.question?.answer || f.question?.answerImage || f.question?.answerAudio" class="answer pop">
+                  <AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" size="tv" />
+                </div>
               </div>
               <div v-if="f.step === 'question'" class="st open">Пишем ответы: {{ f.answersIn.length }} из {{ f.participants.length }}</div>
               <div v-if="f.step === 'judging'" class="st">Ведущий проверяет ответы…</div>
@@ -204,6 +218,7 @@ function toggleFs() {
 .tvbadge { font-size: clamp(14px, 1.3vw, 30px); padding: .3vw 1vw; }
 .modhelp { text-align: center; color: var(--muted); font-size: clamp(14px, 1.3vw, 30px); margin-top: -.4vw; }
 .qbox { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 1.5vw; background: rgba(255,255,255,.03); border: 1px solid var(--line); border-radius: 1.5vw; padding: 2vw; min-height: 0; overflow: hidden; }
+.listen { font-size: clamp(28px, 3.4vw, 64px); color: var(--muted); }
 .answer { background: var(--green); color: #03210d; font-size: clamp(24px, 2.8vw, 64px); padding: .8vw 2vw; border-radius: 1vw; text-align: center; }
 .hint { background: rgba(250,204,21,.15); border: 1px solid rgba(250,204,21,.4); color: #fde68a; font-size: clamp(20px, 2vw, 46px); padding: .6vw 1.6vw; border-radius: 1vw; }
 .status { min-height: 6vw; display: flex; justify-content: center; align-items: center; }

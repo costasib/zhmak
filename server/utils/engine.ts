@@ -2,7 +2,7 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import type {
   Game, GameData, SessionSettings, Phase, QStep, FStep, SessionView, QuestionView, FinalView,
-  BoardTheme, ServerMsg, Question,
+  BoardTheme, ServerMsg, Question, MediaCmd,
 } from '~~/shared/types'
 import { DEFAULT_SETTINGS, SIMULTANEOUS_MS, BUZZ_RATE_MS, uid, kindInfo, rulesOf, questionValue, bonusOf, hasContent } from '~~/shared/types'
 import { db, logEvent } from './db'
@@ -76,6 +76,7 @@ interface Runtime extends Persisted {
   hostOffline: boolean
   hostTimer: ReturnType<typeof setTimeout> | null
   lastActivity: number
+  media: MediaCmd | null // не сохраняется: после перезапуска сервера звук не продолжается сам
 }
 
 const runtimes = new Map<string, Runtime>()
@@ -120,7 +121,7 @@ function toRuntime(p: Persisted): Runtime {
   if (p.final && p.final.roundIdx == null) p.final.roundIdx = p.roundIdx
   return {
     ...p, dataJson: JSON.stringify(p.data), peers: new Map(), lastBuzz: new Map(), rtt: new Map(), recentActs: [],
-    hostOffline: false, hostTimer: null, lastActivity: Date.now(),
+    hostOffline: false, hostTimer: null, lastActivity: Date.now(), media: null,
   }
 }
 
@@ -740,6 +741,16 @@ function hostAction(rt: Runtime, a: string, p: any): void | false {
       addScore(rt, [{ playerId: pid, delta: f.verdicts[pid] ? bet : -bet, reason: f.verdicts[pid] ? 'Финал: верно' : 'Финал: неверно', finalPid: pid }])
       return
     }
+    case 'media': {
+      // Звук играет на экране: ведущий запускает, ставит на паузу или перематывает в начало
+      if (rt.phase !== 'question' && rt.phase !== 'final') fail('Сейчас нет вопроса')
+      const cmd = p?.cmd
+      const track = p?.track
+      if (cmd !== 'play' && cmd !== 'pause' && cmd !== 'restart') fail('Неизвестная команда')
+      if (track !== 'q' && track !== 'a') fail('Неизвестная дорожка')
+      rt.media = { seq: (rt.media?.seq ?? 0) + 1, cmd, track }
+      return
+    }
     default:
       fail('Неизвестное действие')
   }
@@ -814,6 +825,7 @@ function buildView(rt: Runtime, role: PeerMeta['role'], me: string | null): Sess
         title: showText ? q.title : null,
         body: showText ? q.body : null,
         image: showText ? (q.image || null) : null,
+        audio: showText ? (q.audio || null) : null,
         points: q.points,
         value: secret ? q.points : questionValue(q.points, rulesOf(q.modifier, rt.data.kinds), s.bet),
         modifier: secret ? 'none' : q.modifier,
@@ -822,6 +834,8 @@ function buildView(rt: Runtime, role: PeerMeta['role'], me: string | null): Sess
         grabWindow: s.grabWindow === s.window,
         bonus: kind?.rules.bonus ? bonusOf(q) : null,
         answer: showAnswer ? q.answer : null,
+        answerImage: showAnswer ? (q.answerImage || null) : null,
+        answerAudio: showAnswer ? (q.answerAudio || null) : null,
         hint: isHost || (s.hintShown && !secret) ? (q.hint || null) : null,
         step: s.step,
         answering: s.answering,
@@ -861,7 +875,10 @@ function buildView(rt: Runtime, role: PeerMeta['role'], me: string | null): Sess
             title: hideText ? null : fq.title,
             body: hideText ? null : fq.body,
             image: hideText ? null : (fq.image || null),
-            answer: isHost || (f.step === 'reveal' && (role === 'screen' || rt.settings.showAnswerOnPhone)) ? fq.answer : null,
+            audio: hideText ? null : (fq.audio || null),
+            ...(isHost || (f.step === 'reveal' && (role === 'screen' || rt.settings.showAnswerOnPhone))
+              ? { answer: fq.answer, answerImage: fq.answerImage || null, answerAudio: fq.answerAudio || null }
+              : { answer: null, answerImage: null, answerAudio: null }),
           }
         : null,
       participants: f.participants,
@@ -897,6 +914,7 @@ function buildView(rt: Runtime, role: PeerMeta['role'], me: string | null): Sess
     scoreLog: isHost ? rt.scoreLog.slice(-40).reverse().map(e => ({ id: e.id, playerId: e.playerId, delta: e.delta, reason: e.reason, at: e.at, undone: e.undone })) : [],
     questionNo: rt.played.length,
     totalQuestions: totalNormalQuestions(rt.data),
+    media: role === 'player' ? null : rt.media,
   }
 }
 
