@@ -2,7 +2,7 @@
 import type { Game, Question, Theme, Round, CustomKind } from '~~/shared/types'
 import {
   MODIFIERS, MAX_ROUNDS, BONUS_MAX, DEFAULT_POINTS_STEP, emptyRound, emptyTheme, emptyQuestion, validateGame, kindInfo, describeRules,
-  bonusOf, hasContent, hasAnswer,
+  bonusOf, hasContent, hasAnswer, needsOwner,
 } from '~~/shared/types'
 
 const POINT_PRESETS = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]
@@ -249,6 +249,7 @@ function moveQ(ti: number, i: number, d: number) {
 const isBonus = (q: Question) => !!modInfo(q.modifier)?.rules.bonus
 const pureBonus = (q: Question) => round.value?.kind === 'normal' && isBonus(q) && !hasContent(q)
 function onModifierChange(q: Question) {
+  q.instant = modInfo(q.modifier)?.rules.flow === 'pass' // «Передай вопрос» по умолчанию сразу решает выбравший вопрос
   if (isBonus(q) && !bonusOf(q)) q.bonus = q.points // по умолчанию — номинал вопроса
 }
 // Знак храним отдельно: при пустой сумме (0) он иначе теряется
@@ -262,6 +263,10 @@ function setBonus(q: Question, sign: 1 | -1, amount: number) {
   bonusSigns.value[q.id] = sign
   q.bonus = a ? sign * Math.min(a, BONUS_MAX) : 0
 }
+
+// Вопрос с незаконченной загрузкой видео сворачиваем, но не убираем: иначе загрузка оборвётся
+const uploading = ref<Record<string, number>>({})
+function onUploadBusy(q: Question, on: boolean) { uploading.value[q.id] = Math.max(0, (uploading.value[q.id] ?? 0) + (on ? 1 : -1)) }
 
 const uploaders = ref<Record<string, any>>({})
 function onPaste(q: Question, e: ClipboardEvent) {
@@ -356,8 +361,10 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
             <span v-if="!hasAnswer(q) && !pureBonus(q)" class="badge red">нет ответа</span>
             <span v-if="q.image || q.answerImage" class="small muted">🖼</span>
             <span v-if="q.audio || q.answerAudio" class="small muted">🔊</span>
+            <span v-if="q.video || q.answerVideo" class="small muted">🎬</span>
+            <span v-if="uploading[q.id]" class="badge yellow">видео загружается…</span>
           </div>
-          <div v-if="openQ === q.id" class="col qbody">
+          <div v-if="openQ === q.id || uploading[q.id]" v-show="openQ === q.id" class="col qbody">
             <div class="row">
               <label class="field grow">Заголовок
                 <input v-model="q.title" class="input" maxlength="150" placeholder="Короткий текст вопроса">
@@ -378,14 +385,18 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
               <textarea v-else v-model="q.body" class="input" rows="4" placeholder="Полный текст вопроса" @paste="onPaste(q, $event)" />
             </label>
             <ImageUpload :ref="(el: any) => { if (el) uploaders[q.id] = el }" v-model="q.image" />
-            <AudioUpload v-model="q.audio" placeholder="🔊 Звук к вопросу (играет на экране): перетащите сюда или нажмите — MP3, M4A, OGG, WAV до 20 МБ" />
+            <VideoUpload v-model="q.video" @busy="onUploadBusy(q, $event)" placeholder="🎬 Видео к вопросу (играет на экране): перетащите сюда или нажмите — MP4, WebM до 100 МБ" />
+            <div v-if="q.video && q.audio" class="small muted">У вопроса есть и видео, и звук: на экране сыграет только видео.</div>
+            <AudioUpload v-if="!q.video || q.audio" v-model="q.audio" placeholder="🔊 Звук к вопросу (играет на экране): перетащите сюда или нажмите — MP3, M4A, OGG, WAV до 20 МБ" />
             <label class="field">Правильный ответ (видит только ведущий до раскрытия)
-              <input v-model="q.answer" class="input" maxlength="2000" :placeholder="q.answerImage || q.answerAudio ? 'Можно оставить пустым — ответом будет картинка или звук' : ''">
+              <input v-model="q.answer" class="input" maxlength="2000" :placeholder="q.answerImage || q.answerAudio || q.answerVideo ? 'Можно оставить пустым — ответом будет картинка, звук или видео' : ''">
             </label>
             <div class="row ansmedia">
               <div class="grow"><ImageUpload v-model="q.answerImage" placeholder="🖼 Картинка к ответу: перетащите сюда или нажмите" /></div>
-              <div class="grow"><AudioUpload v-model="q.answerAudio" placeholder="🔊 Звук к ответу: перетащите сюда или нажмите" /></div>
+              <div v-if="!q.answerVideo || q.answerAudio" class="grow"><AudioUpload v-model="q.answerAudio" placeholder="🔊 Звук к ответу: перетащите сюда или нажмите" /></div>
+              <div class="grow"><VideoUpload v-model="q.answerVideo" @busy="onUploadBusy(q, $event)" placeholder="🎬 Видео к ответу: перетащите сюда или нажмите" /></div>
             </div>
+            <div v-if="q.answerVideo && q.answerAudio" class="small muted">У ответа есть и видео, и звук: на экране сыграет только видео.</div>
             <div v-if="round.kind === 'normal'" class="row" style="align-items:flex-start">
               <label class="field" style="width:260px">Модификатор
                 <select v-model="q.modifier" class="input" @change="onModifierChange(q)">
@@ -404,8 +415,16 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
                 <NuxtLink to="/admin/kinds">Мои виды спецвопросов →</NuxtLink>
               </div>
             </div>
-            <div v-if="round.kind === 'normal' && q.modifier !== 'none'" class="small muted">
-              На игре модификатор разыгрывается до показа вопроса: на экране «⚡ Модификатор», кто первым нажмёт — тот его и забирает.
+            <div v-if="round.kind === 'normal' && modInfo(q.modifier)" class="col" style="gap:4px">
+              <label class="row grabcheck">
+                <input type="checkbox" :checked="!q.instant" @change="q.instant = !($event.target as HTMLInputElement).checked">
+                <span>Показать экран «⚡ Модификатор» и ждать, кто первым нажмёт</span>
+              </label>
+              <div class="small muted">
+                <template v-if="!q.instant">Вопрос скрыт, пока модификатор не разыграют: кто первым нажмёт — тот его и забирает.</template>
+                <template v-else-if="needsOwner(modInfo(q.modifier)!.rules)">Модификатор сразу применяется к игроку, который выбрал вопрос (последний верно ответивший; ведущий может сменить его на пульте). Если такого ещё нет, игрока назначит ведущий.</template>
+                <template v-else>Вопрос сразу открывается всем по правилам модификатора, отвечает первый нажавший.</template>
+              </div>
             </div>
             <label v-if="round.kind === 'normal' && modInfo(q.modifier)?.rules.hint" class="field">Текст подсказки
               <input v-model="q.hint" class="input" maxlength="2000">
@@ -470,6 +489,8 @@ const modInfo = (m: string) => kindInfo(m, allKinds.value)
 .q.dropping { border-color: var(--accent); box-shadow: 0 -3px 0 var(--accent); }
 .q.dragging { opacity: .45; }
 .theme.dropping { border-color: #4a5a8a; }
+.grabcheck { gap: 8px; cursor: pointer; }
+.grabcheck input { width: 18px; height: 18px; }
 .bonus { gap: 8px; padding: 10px; border: 1px solid rgba(168,85,247,.35); border-radius: 10px; background: rgba(168,85,247,.08); }
 .pts { color: var(--accent); width: 42px; font-family: var(--display); font-size: 14px; }
 .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

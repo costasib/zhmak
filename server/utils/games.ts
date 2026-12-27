@@ -1,5 +1,5 @@
 import type { CustomKind, Game, GameData, GameMeta } from '~~/shared/types'
-import { MAX_KINDS, MODIFIER_VALUES, bonusOf, isAudioUrl, isImageUrl, sanitizeKind, uid } from '~~/shared/types'
+import { MAX_KINDS, MODIFIER_VALUES, bonusOf, isAudioUrl, isImageUrl, isVideoUrl, sanitizeKind, uid } from '~~/shared/types'
 import { db } from './db'
 
 export function rowToMeta(r: any): GameMeta {
@@ -48,12 +48,15 @@ export function sanitizeGameData(raw: any): GameData {
           body: str(q?.body, 20000),
           image: isImageUrl(q?.image) ? q.image : '',
           audio: isAudioUrl(q?.audio) ? q.audio : '',
+          video: isVideoUrl(q?.video) ? q.video : '',
           answer: str(q?.answer, 2000),
           answerImage: isImageUrl(q?.answerImage) ? q.answerImage : '',
           answerAudio: isAudioUrl(q?.answerAudio) ? q.answerAudio : '',
+          answerVideo: isVideoUrl(q?.answerVideo) ? q.answerVideo : '',
           points: Number.isFinite(Number(q?.points)) ? Math.max(-1e6, Math.min(1e6, Math.round(Number(q.points)))) : 0,
           modifier: modOk(q?.modifier) ? q.modifier : 'none',
           hint: str(q?.hint, 2000),
+          ...(q?.instant === true ? { instant: true } : {}),
           ...(bonusOf(q ?? {}) ? { bonus: bonusOf(q) } : {}),
         })),
       })),

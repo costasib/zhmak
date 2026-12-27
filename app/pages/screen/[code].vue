@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import QRCode from 'qrcode'
+import { isVideoUrl } from '~~/shared/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,12 +34,29 @@ const results = computed(() => {
 
 const highlight = computed(() => q.value?.answering ?? q.value?.chooser ?? null)
 
-// Звук текущего вопроса (обычного или финального)
-const sound = computed(() => {
+// Дорожки текущего вопроса (обычного или финального): у вопроса и у ответа по одной, видео важнее звука
+const tracks = computed(() => {
   const v = s.value
-  if (v?.phase === 'question' && q.value) return { qid: q.value.id, question: q.value.audio, answer: q.value.answerAudio }
-  if (v?.phase === 'final' && f.value?.question) return { qid: `final-${f.value.themeIdx}`, question: f.value.question.audio, answer: f.value.question.answerAudio }
-  return { qid: null, question: null, answer: null }
+  const src = v?.phase === 'question' ? q.value : v?.phase === 'final' ? f.value?.question : null
+  if (!src) return { qid: null, q: null, a: null }
+  return {
+    qid: v!.phase === 'final' ? `final-${f.value!.themeIdx}` : q.value!.id,
+    q: src.video || src.audio,
+    a: src.answerVideo || src.answerAudio, // приходит только после раскрытия
+  }
+})
+// Сама играет дорожка ответа (если она есть), иначе вопроса; ведущий может переключить с пульта
+const picked = ref<'q' | 'a' | null>(null)
+watch(() => `${tracks.value.qid}|${tracks.value.q}|${tracks.value.a}`, () => { picked.value = null })
+watch(() => s.value && (s.value.media?.seq ?? 0), (seq, old) => {
+  const m = s.value?.media
+  if (m && old != null && m.cmd !== 'pause') picked.value = m.track // old == null — экран только подключился
+})
+const playing = computed(() => {
+  const t = tracks.value
+  const track = picked.value && t[picked.value] ? picked.value : t.a ? 'a' : 'q'
+  const url = t[track]
+  return { id: t.qid && `${t.qid}|${track}`, track, url, video: isVideoUrl(url) }
 })
 
 function toggleFs() {
@@ -51,7 +69,7 @@ function toggleFs() {
   <div class="tv" @dblclick="toggleFs">
     <div v-if="sock.fatal.value" class="center-msg">{{ sock.fatal.value }}</div>
     <template v-else-if="s">
-      <ScreenAudio :qid="sound.qid" :question="sound.question" :answer="sound.answer" :media="s.media" />
+      <ScreenMedia :id="playing.id" :url="playing.video ? null : playing.url" :label="playing.track === 'a' ? 'звук ответа' : 'звук'" :media="s.media" />
       <div v-if="!sock.connected.value" class="banner">Связь потеряна, переподключаемся…</div>
       <div v-else-if="s.hostOffline" class="banner">Ведущий переподключается…</div>
 
@@ -119,22 +137,23 @@ function toggleFs() {
             </div>
             <div v-if="mod?.help" class="modhelp">{{ mod.help }}</div>
             <div v-if="q.grabber && mod" class="grabbed pop">
-              ⚡ <b>{{ nick(q.grabber) }}</b> забирает модификатор<span v-if="q.bonus" :class="q.bonus < 0 ? 'neg' : 'pos'"> {{ fmtScore(q.bonus) }}</span>
+              ⚡ <b>{{ nick(q.grabber) }}</b> {{ q.instant ? 'играет модификатор' : 'забирает модификатор' }}<span v-if="q.bonus" :class="q.bonus < 0 ? 'neg' : 'pos'"> {{ fmtScore(q.bonus) }}</span>
             </div>
             <div v-if="q.step === 'grab'" :key="`grab-${q.id}`" class="qbox modbox pop">
               <div class="modicon">⚡</div>
               <div class="modword">МОДИФИКАТОР</div>
             </div>
-            <div v-else-if="q.title || q.body || q.image || q.audio || q.hint || q.answer || q.answerImage || q.answerAudio" :key="q.id" class="qbox pop">
+            <div v-else-if="q.title || q.body || q.image || q.audio || q.video || q.hint || q.answer || q.answerImage || q.answerAudio || q.answerVideo" :key="q.id" class="qbox pop" :class="{ withvid: playing.video }">
               <QuestionContent :title="q.title" :body="q.body" :image="q.answerImage ? null : q.image" size="tv" />
-              <div v-if="q.audio && !q.title && !q.body && !q.image" class="listen">🔊 Слушаем…</div>
+              <ScreenMedia v-if="playing.video" :id="playing.id" :url="playing.url" video :media="s.media" />
+              <div v-if="q.audio && !q.title && !q.body && !q.image && !playing.video" class="listen">🔊 Слушаем…</div>
               <div v-if="q.hint" class="hint pop">💡 {{ q.hint }}</div>
-              <div v-if="q.answer || q.answerImage || q.answerAudio" class="answer pop">
-                <AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" size="tv" />
+              <div v-if="q.answer || q.answerImage || q.answerAudio || q.answerVideo" class="answer pop">
+                <AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" :video="q.answerVideo" size="tv" />
               </div>
             </div>
             <div class="status">
-              <div v-if="q.step === 'grab'" class="st grab">Жмите, чтобы забрать!</div>
+              <div v-if="q.step === 'grab'" class="st grab">{{ q.instant ? 'Ведущий назначает игрока…' : 'Жмите, чтобы забрать!' }}</div>
               <div v-else-if="q.step === 'open'" class="st open">Жмите!</div>
               <div v-else-if="q.step === 'answering'" class="st buzz pop">🔔 {{ nick(q.answering) }}<span v-if="q.bet" class="small-st"> · ставка {{ q.bet }}</span></div>
               <div v-else-if="q.step === 'passing'" class="st buzz pop">🔔 {{ nick(q.chooser) }} передаёт вопрос…</div>
@@ -153,10 +172,11 @@ function toggleFs() {
             <template v-else>
               <div class="qmeta"><span class="pts">{{ f.themes[f.themeIdx!]?.title }}</span></div>
               <div v-if="f.step === 'betting'" class="st open">Делаем ставки: {{ f.betsIn.length }} из {{ f.participants.length }}</div>
-              <div v-else class="qbox pop">
+              <div v-else class="qbox pop" :class="{ withvid: playing.video }">
                 <QuestionContent v-if="f.question" :title="f.question.title" :body="f.question.body" :image="f.question.answerImage ? null : f.question.image" size="tv" />
-                <div v-if="f.question?.answer || f.question?.answerImage || f.question?.answerAudio" class="answer pop">
-                  <AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" size="tv" />
+                <ScreenMedia v-if="playing.video" :id="playing.id" :url="playing.url" video :media="s.media" />
+                <div v-if="f.question?.answer || f.question?.answerImage || f.question?.answerAudio || f.question?.answerVideo" class="answer pop">
+                  <AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" :video="f.question.answerVideo" size="tv" />
                 </div>
               </div>
               <div v-if="f.step === 'question'" class="st open">Пишем ответы: {{ f.answersIn.length }} из {{ f.participants.length }}</div>
@@ -218,6 +238,10 @@ function toggleFs() {
 .tvbadge { font-size: clamp(14px, 1.3vw, 30px); padding: .3vw 1vw; }
 .modhelp { text-align: center; color: var(--muted); font-size: clamp(14px, 1.3vw, 30px); margin-top: -.4vw; }
 .qbox { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 1.5vw; background: rgba(255,255,255,.03); border: 1px solid var(--line); border-radius: 1.5vw; padding: 2vw; min-height: 0; overflow: hidden; }
+/* с видео картинки ужимаем, чтобы на экран поместилось всё */
+.withvid { gap: 1vw; padding: 1.2vw; }
+.withvid :deep(.qi), .withvid :deep(.ai) { max-height: 18vh; }
+.withvid :deep(.qc), .withvid .answer, .withvid .hint { flex: none; }
 .listen { font-size: clamp(28px, 3.4vw, 64px); color: var(--muted); }
 .answer { background: var(--green); color: #03210d; font-size: clamp(24px, 2.8vw, 64px); padding: .8vw 2vw; border-radius: 1vw; text-align: center; }
 .hint { background: rgba(250,204,21,.15); border: 1px solid rgba(250,204,21,.4); color: #fde68a; font-size: clamp(20px, 2vw, 46px); padding: .6vw 1.6vw; border-radius: 1vw; }

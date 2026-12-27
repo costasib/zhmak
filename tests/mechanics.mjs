@@ -1,7 +1,7 @@
 // Сквозные тесты механики «Жмака».
 // Запуск: npm test (собирает проект, поднимает сервер на временной БД и гоняет сценарии через REST + WebSocket)
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,8 +28,8 @@ function apiClient() {
   return async function api(path, opts = {}) {
     const headers = { cookie, origin: BASE, ...(opts.headers || {}) }
     let body = opts.body
-    if (body && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; body = JSON.stringify(body) }
-    const r = await fetch(BASE + path, { method: opts.method || 'GET', headers, body })
+    if (body && !(body instanceof FormData) && !(body instanceof Blob) && !(body instanceof ReadableStream)) { headers['content-type'] = 'application/json'; body = JSON.stringify(body) }
+    const r = await fetch(BASE + path, { method: opts.method || 'GET', headers, body, ...(body instanceof ReadableStream ? { duplex: 'half' } : {}) })
     const sc = r.headers.get('set-cookie')
     if (sc) cookie = sc.split(';')[0]
     const text = await r.text()
@@ -1068,6 +1068,170 @@ test('Модификатор «± баллы»: бонус и штраф заб�
   const k = (await api('/api/kinds', { method: 'POST', body: { label: 'Сундук', rules: { bonus: true } } })).json
   ok(k.rules.bonus === true, 'свой вид с «± баллы» сохраняется')
   for (const c of [screen, host, ...Object.values(pl)]) c.close()
+})
+
+test('Модификатор без розыгрыша: сразу применяется к выбравшему вопрос', async () => {
+  const data = gameData()
+  for (const q of data.rounds[0].themes[1].questions) q.instant = true
+  data.rounds[0].themes[1].questions.push(Q('bn', 60, 'bonus', { bonus: 150, instant: true, title: '', answer: '' }))
+  const { host, pl, id } = await setupSession(api, undefined, data)
+  const screen = client({ role: 'screen', code: host.state.code }); await screen.ready; await settle()
+  const st = () => host.state.q
+  const score = n => host.state.players.find(p => p.id === id(n)).score
+  await step(host, 'start')
+  // выбравший неизвестен — ждём назначения, нажатия не принимаются
+  await step(host, 'open', { qid: 'p1' })
+  ok(st().step === 'grab' && st().instant && screen.state.q.title === null && screen.state.q.instant, 'первый вопрос игры: игрока назначает ведущий, вопрос скрыт')
+  await step(pl['Боря'], 'buzz', { window: st().window })
+  ok(st().step === 'grab' && st().grabber === null, 'нажатие не забирает модификатор')
+  await step(host, 'setAnswering', { playerId: id('Вика'), expect: { qid: 'p1', window: 1, step: 'grab' } })
+  ok(st().step === 'passing' && st().chooser === id('Вика'), 'назначенный игрок передаёт вопрос')
+  await step(host, 'close')
+  // ведущий задаёт, кто выбирает
+  await step(pl['Боря'], 'setPicker', { playerId: id('Боря') })
+  eq(host.state.lastCorrect, null, 'игрок не может назначить себя выбирающим')
+  ok(pl['Боря'].errors.includes('Неизвестное действие'), 'действие игрока отклонено явно')
+  await step(host, 'setPicker', { playerId: id('Аня') })
+  eq(host.state.lastCorrect, id('Аня'), 'ведущий назначил выбирающего')
+  await step(host, 'setPicker', { playerId: 'нет такого' })
+  ok(host.state.lastCorrect === id('Аня') && host.errors.includes('Игрок не найден'), 'несуществующего игрока назначить нельзя')
+  await step(host, 'open', { qid: 'p1' })
+  ok(st().step === 'passing' && st().chooser === id('Аня') && st().grabber === id('Аня'), 'передаёт сразу выбравший вопрос')
+  eq(screen.state.q.title, 'Вопрос p1', 'экран «Модификатор» не показывается')
+  await step(pl['Боря'], 'buzz', { window: st().window })
+  ok(st().step === 'passing' && st().chooser === id('Аня'), 'нажатие другого игрока ничего не меняет')
+  await step(pl['Аня'], 'pass', { playerId: id('Боря') })
+  await step(host, 'correct')
+  eq(host.state.lastCorrect, id('Боря'), 'следующий вопрос выбирает верно ответивший')
+  await step(host, 'open', { qid: 'b1' })
+  ok(st().step === 'betting' && st().answering === id('Боря'), 'ставку сразу делает выбравший')
+  await step(host, 'open', { qid: 's1' })
+  ok(st().step === 'open' && st().grabber === null && screen.state.q.kind?.label === 'Обмен баллами' && screen.state.q.title === 'Вопрос s1', 'обмен: вопрос сразу открыт всем')
+  await step(pl['Вика'], 'buzz', { window: st().window })
+  await step(host, 'correct')
+  eq(st().step, 'swapping', 'правила модификатора действуют')
+  await step(host, 'swap', { playerId: null })
+  const before = score('Вика')
+  await step(host, 'open', { qid: 'bn' })
+  ok(score('Вика') === before + 150 && st().step === 'revealed' && screen.state.q.grabber === id('Вика') && screen.state.q.bonus === 150, 'бонус сразу получает выбравший')
+  await step(host, 'open', { qid: 'bn', expect: { qid: null } })
+  eq(score('Вика'), before + 150, 'второй клик по той же клетке не начисляет бонус ещё раз')
+  await step(host, 'kick', { playerId: id('Вика') })
+  await step(host, 'open', { qid: 'b1' })
+  await step(pl['Аня'], 'buzz', { window: st().window })
+  ok(st().step === 'grab' && st().grabber === null && host.state.lastCorrect === null, 'выбравшего исключили — игрока назначает ведущий, нажатия не принимаются')
+  for (const c of [host, screen, ...Object.values(pl)]) c.close()
+})
+
+test('Без розыгрыша: блок, переоткрытие, undo и двойные клики', async () => {
+  const data = gameData()
+  const t2 = data.rounds[0].themes[1].questions
+  for (const q of t2) q.instant = true
+  t2.push(Q('bq', 60, 'bonus', { bonus: 150, instant: true }), Q('bn2', 70, 'bonus', { bonus: -500, instant: true, title: '', answer: '' }))
+  const { host, pl, id } = await setupSession(api, undefined, data)
+  const st = () => host.state.q
+  const score = n => host.state.players.find(p => p.id === id(n)).score
+  const buzzAs = n => step(pl[n], 'buzz', { window: st().window })
+  await step(host, 'start')
+  await step(host, 'setPicker', { playerId: id('Аня') })
+  // выбывший владелец: вопрос не уходит первому нажавшему
+  for (const [qid, stepName] of [['p1', 'passing'], ['b1', 'betting']]) {
+    await step(host, 'open', { qid })
+    eq(st().step, stepName, `${qid}: сразу у выбравшего`)
+    await step(host, 'block', { playerId: id('Аня') })
+    await buzzAs('Боря')
+    ok(st().step === 'grab' && st().grabber === null && !st().chooser && !st().answering, `${qid}: выбравшего заблокировали — ждём ведущего`)
+    await step(host, 'setAnswering', { playerId: id('Вика'), expect: { qid, window: st().window, step: 'grab' } })
+    eq(st().step, stepName, `${qid}: ведущий назначил другого`)
+    await step(host, 'reveal')
+    await step(host, 'reopen')
+    await buzzAs('Боря')
+    ok(st().step === 'grab' && st().grabber === null, `${qid}: после переоткрытия тоже назначает ведущий`)
+  }
+  // ведущий может сам открыть вопрос всем
+  await step(host, 'skipGrab')
+  await buzzAs('Боря')
+  eq(st().answering, id('Боря'), 'после «не разыгрывать» принимаются нажатия')
+  // ± баллы с вопросом: баллы выбравшему, вопрос всем
+  const was = score('Аня')
+  await step(host, 'open', { qid: 'bq' })
+  ok(score('Аня') === was + 150 && st().step === 'open', '± баллы: баллы выбравшему, вопрос открыт всем')
+  // undo возвращает выбирающего
+  await buzzAs('Боря')
+  await step(host, 'correct')
+  eq(host.state.lastCorrect, id('Боря'), 'верно ответивший выбирает')
+  await step(host, 'undo')
+  eq(host.state.lastCorrect, id('Аня'), 'отмена вернула прежнего выбирающего')
+  // двойной «Следующий»: второй клик по устаревшему экрану отклоняется
+  const before = st().id
+  host.act('next', { expect: { qid: before } })
+  await step(host, 'next', { expect: { qid: before } })
+  eq(st().id, 'bn2', 'двойной клик открыл только один следующий вопрос')
+  ok(score('Аня') === was + 150 - 500, 'штраф применён один раз')
+  await step(host, 'close')
+  host.act('next', { expect: { qid: null } })
+  await step(host, 'next', { expect: { qid: null } })
+  eq(host.state.questionNo, 5, 'двойной «Следующий по порядку» с таблицы открыл один вопрос')
+  for (const c of [host, ...Object.values(pl)]) c.close()
+})
+
+test('Видео: загрузка, отдача, вопрос и ответ', async () => {
+  const up = (buf, who = api) => who('/api/upload-video', { method: 'POST', body: new Blob([buf]) })
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom'), Buffer.alloc(300_000, 7)])
+  const r = await up(mp4)
+  ok(r.status === 200 && /^\/uploads\/[\w-]+\.mp4$/.test(r.json?.url) && r.json.kind === 'video', 'mp4 загружается')
+  const full = await fetch(BASE + r.json.url)
+  ok(full.headers.get('content-type') === 'video/mp4' && Buffer.from(await full.arrayBuffer()).equals(mp4), 'видео отдаётся без искажений')
+  const part = await fetch(BASE + r.json.url, { headers: { range: 'bytes=200000-' } })
+  ok(part.status === 206 && part.headers.get('content-range') === `bytes 200000-${mp4.length - 1}/${mp4.length}` && Buffer.from(await part.arrayBuffer()).equals(mp4.subarray(200000)), 'Range до конца файла')
+  const webm = await up(Buffer.concat([Buffer.from([0x1A, 0x45, 0xDF, 0xA3]), Buffer.alloc(50)]))
+  ok(webm.json?.url?.endsWith('.webm'), 'webm загружается')
+  eq((await up(Buffer.from('просто текст, не видео'))).status, 400, 'не видео отклонено')
+  eq((await up(mp4, apiClient())).status, 401, 'без входа загрузка запрещена')
+  eq((await up(Buffer.alloc(100 * 1024 * 1024 + 1))).status, 413, 'больше 100 МБ — отказ')
+  let left = 100 * 1024 * 1024 + 1
+  const stream = new ReadableStream({ pull(c) {
+    if (left <= 0) return c.close()
+    const n = Math.min(left, 1 << 20); left -= n; c.enqueue(new Uint8Array(n))
+  } })
+  eq((await api('/api/upload-video', { method: 'POST', body: stream })).status, 413, 'лимит действует и без Content-Length')
+  ok(!readdirSync(join(DATA, 'uploads')).some(f => f.endsWith('.part')), 'недозагруженные файлы удалены')
+
+  const data = gameData()
+  const qs = data.rounds[0].themes[0].questions
+  Object.assign(qs[0], { title: '', answer: '', video: r.json.url, answerVideo: webm.json.url })
+  Object.assign(data.rounds[2].themes[0].questions[0], { video: r.json.url, answerVideo: webm.json.url })
+  Object.assign(qs[1], { video: 'https://evil.example/x.mp4', answerVideo: '/uploads/a.mp3' })
+  const { host, pl, id } = await setupSession(api, undefined, data)
+  const screen = client({ role: 'screen', code: host.state.code }); await screen.ready; await settle()
+  await step(host, 'start')
+  await step(host, 'open', { qid: 'n1' })
+  ok(screen.state.q.video === r.json.url && screen.state.q.answerVideo === null && pl['Аня'].state.q.answerVideo === null, 'видео ответа скрыто до раскрытия')
+  eq(host.state.q.answerVideo, webm.json.url, 'ведущий видит видео ответа')
+  await step(host, 'reveal')
+  eq(screen.state.q.answerVideo, webm.json.url, 'после раскрытия экран получает видео ответа')
+  await step(host, 'open', { qid: 'n2' })
+  ok(!host.state.q.video && !host.state.q.answerVideo, 'чужие ссылки и неверные типы отброшены')
+  // настройки телефонов действуют и на видео
+  await step(host, 'setting', { key: 'showQuestionOnPhone', value: false })
+  await step(host, 'setting', { key: 'showAnswerOnPhone', value: false })
+  await step(host, 'open', { qid: 'n1' })
+  await step(host, 'reveal')
+  ok(pl['Аня'].state.q.video === null && pl['Аня'].state.q.answerVideo === null && screen.state.q.video, 'видео не уходит на телефоны, если показ выключен')
+  await step(host, 'setting', { key: 'showQuestionOnPhone', value: true })
+  await step(host, 'setting', { key: 'showAnswerOnPhone', value: true })
+  // финал
+  await step(host, 'setRound', { idx: 2 })
+  await step(host, 'finalParticipant', { playerId: id('Аня'), on: true })
+  await step(host, 'finalTheme', { idx: 0 })
+  ok(!screen.state.final.question && !pl['Аня'].state.final.question, 'финал: до показа вопроса видео скрыто')
+  await step(host, 'finalQuestion')
+  ok(screen.state.final.question.video === r.json.url && screen.state.final.question.answerVideo === null && pl['Аня'].state.final.question.answerVideo === null, 'финал: видео ответа скрыто')
+  await step(host, 'finalClose')
+  await step(host, 'finalVerdict', { playerId: id('Аня'), ok: true })
+  await step(host, 'finalReveal', { playerId: id('Аня') })
+  eq(screen.state.final.question.answerVideo, webm.json.url, 'финал: видео ответа после раскрытия')
+  for (const c of [host, screen, ...Object.values(pl)]) c.close()
 })
 
 test('REST: загрузка звука и отдача по частям (Range)', async () => {

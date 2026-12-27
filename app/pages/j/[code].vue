@@ -113,6 +113,7 @@ const btn = computed<{ st: BtnState; text: string; sub?: string }>(() => {
   if (Q.step === 'passing') return Q.chooser === myId ? { st: 'mine', text: 'Передайте вопрос' } : { st: 'other', text: `${nick(Q.chooser)} передаёт вопрос` }
   if (!v.settings.lockAllOnBuzz && Q.queue.includes(myId)) return { st: 'sent', text: `Вы в очереди #${Q.queue.indexOf(myId) + 1}`, sub: `Отвечает ${nick(Q.answering)}` }
   if (pressedWindow.value === `${Q.id}:${Q.window}`) return { st: 'sent', text: 'Нажато…' }
+  if (Q.step === 'grab' && Q.instant) return { st: 'none', text: 'Ждём ведущего', sub: 'Он назначает, кто играет этот вопрос' }
   if (Q.step === 'grab') return { st: 'active', text: 'ЗАБРАТЬ!', sub: '⚡ Модификатор: кто первый нажмёт, тот и заберёт' }
   if (Q.step === 'open') return { st: 'active', text: 'ЖМАК!' }
   // кто-то уже отвечает
@@ -206,7 +207,7 @@ const place = computed(() => {
           <div v-if="f.bets[me.id] != null" class="badge green center">Ставка принята: {{ f.bets[me.id] }}</div>
         </template>
         <template v-else-if="f.step === 'question'">
-          <QuestionContent v-if="f.question" :title="f.question.title" :body="f.question.body" :image="f.question.image" size="phone" />
+          <QuestionContent v-if="f.question" :title="f.question.title" :body="f.question.body" :image="f.question.image" :video="f.question.video" size="phone" />
           <textarea v-model="finalAnswer" class="input" rows="3" maxlength="300" placeholder="Ваш ответ" />
           <button class="btn primary lg" :disabled="!finalAnswer.trim()" @click="sendFinalAnswer">{{ answerSent ? 'Отправлено ✓ (можно изменить)' : 'Отправить ответ' }}</button>
           <div class="muted small center">Ставка: {{ f.bets[me.id] ?? 0 }}</div>
@@ -214,8 +215,8 @@ const place = computed(() => {
         <template v-else>
           <div class="big-status center">{{ f.revealed.includes(me.id) ? (f.verdicts[me.id] ? 'Верно!' : 'Неверно') : 'Ведущий проверяет ответы' }}</div>
           <div class="center muted">Ваш ответ: «{{ f.answers[me.id] || '—' }}» · ставка {{ f.bets[me.id] ?? 0 }}</div>
-          <div v-if="f.question?.answer || f.question?.answerImage || f.question?.answerAudio" class="answer">
-            <AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" size="phone" />
+          <div v-if="f.question?.answer || f.question?.answerImage || f.question?.answerAudio || f.question?.answerVideo" class="answer">
+            <AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" :video="f.question.answerVideo" size="phone" />
           </div>
         </template>
       </main>
@@ -230,12 +231,12 @@ const place = computed(() => {
           <div v-if="mod?.help" class="muted small center">{{ mod.help }}</div>
           <div v-if="q.step === 'grab'" class="modword">⚡ МОДИФИКАТОР</div>
           <div v-if="q.grabber && mod" class="grabbed">
-            ⚡ {{ q.grabber === me.id ? 'Вы забрали модификатор' : `Модификатор у ${nick(q.grabber)}` }}<span v-if="q.bonus" :class="q.bonus < 0 ? 'neg' : 'pos'"> {{ fmtScore(q.bonus) }}</span>
+            ⚡ {{ q.grabber === me.id ? (q.instant ? 'Вы играете модификатор' : 'Вы забрали модификатор') : `Модификатор у ${nick(q.grabber)}` }}<span v-if="q.bonus" :class="q.bonus < 0 ? 'neg' : 'pos'"> {{ fmtScore(q.bonus) }}</span>
           </div>
-          <QuestionContent v-if="q.title || q.body || q.image" :title="q.title" :body="q.body" :image="q.image" size="phone" />
+          <QuestionContent v-if="q.title || q.body || q.image || q.video" :title="q.title" :body="q.body" :image="q.image" :video="q.video" size="phone" />
           <div v-if="q.hint" class="hint">💡 {{ q.hint }}</div>
-          <div v-if="q.answer || q.answerImage || q.answerAudio" class="answer">
-            <AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" size="phone" />
+          <div v-if="q.answer || q.answerImage || q.answerAudio || q.answerVideo" class="answer">
+            <AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" :video="q.answerVideo" size="phone" />
           </div>
         </section>
         <section v-else class="qinfo center muted">{{ s.phase === 'board' ? 'Ведущий выбирает вопрос' : '' }}</section>

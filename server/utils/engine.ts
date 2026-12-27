@@ -4,13 +4,13 @@ import type {
   Game, GameData, SessionSettings, Phase, QStep, FStep, SessionView, QuestionView, FinalView,
   BoardTheme, ServerMsg, Question, MediaCmd,
 } from '~~/shared/types'
-import { DEFAULT_SETTINGS, SIMULTANEOUS_MS, BUZZ_RATE_MS, uid, kindInfo, rulesOf, questionValue, bonusOf, hasContent } from '~~/shared/types'
+import { DEFAULT_SETTINGS, SIMULTANEOUS_MS, BUZZ_RATE_MS, uid, kindInfo, rulesOf, questionValue, bonusOf, hasContent, needsOwner } from '~~/shared/types'
 import { db, logEvent } from './db'
 
 // ---------- Модель ----------
 
 interface PlayerRec { id: string; token: string; nick: string; score: number; kicked: boolean; hintUsed: boolean; joinedAt: number }
-interface ScoreEv { id: string; group: string; playerId: string; delta: number; reason: string; at: number; undone: boolean; finalPid?: string }
+interface ScoreEv { id: string; group: string; playerId: string; delta: number; reason: string; at: number; undone: boolean; finalPid?: string; picker?: { from: string | null; to: string } }
 interface BuzzRec { playerId: string; at: number; ms: number; window: number; simultaneous: boolean }
 
 interface QState {
@@ -31,7 +31,9 @@ interface QState {
   wrongs: string[]
   grabber?: string | null // кто забрал модификатор (в старых сохранениях поля нет)
   grabWindow?: number | null // окно, в котором забрали модификатор: нажатия вдогонку — не очередь на ответ
-  grabSkipped?: boolean // ведущий открыл вопрос без розыгрыша
+  grabSkipped?: boolean // вопрос открыт без розыгрыша (решил ведущий или так задано у вопроса)
+  grabAssign?: boolean // розыгрыша нет, но выбравший вопрос неизвестен: шаг grab ждёт, пока игрока назначит ведущий
+  bonusGiven?: boolean // ± баллы уже начислены: при повторном назначении не начисляем снова
 }
 
 interface FState {
@@ -308,7 +310,8 @@ function grabModifier(rt: Runtime, pid: string) {
   s.grabber = pid
   s.grabWindow = s.window
   logEvent(rt.id, 'grab', { qid: s.id, playerId: pid })
-  if (r.bonus) {
+  if (r.bonus && !s.bonusGiven) {
+    s.bonusGiven = true
     const b = bonusOf(q)
     addScore(rt, [{ playerId: pid, delta: b, reason: `Модификатор: ${b > 0 ? 'бонус' : 'штраф'}${q.title ? ` — ${q.title}` : ''}` }])
     if (!hasContent(q)) return reveal(rt)
@@ -317,12 +320,30 @@ function grabModifier(rt: Runtime, pid: string) {
   giveAnswer(rt, pid)
 }
 
+/**
+ * Передача и ставка без розыгрыша — вопрос одного игрока. Если он выбыл или вопрос переоткрыли,
+ * нового назначает ведущий: первому нажавшему такой вопрос не достаётся. Возвращает false, если вопрос не такой.
+ */
+function awaitAssign(rt: Runtime): boolean {
+  const s = rt.q!
+  const q = curQuestion(rt)
+  if (!q.instant || s.grabSkipped || rules(rt, q).flow === 'buzz') return false
+  newWindow(rt)
+  s.step = 'grab'
+  s.grabAssign = true
+  s.grabber = null
+  s.chooser = null
+  return true
+}
+
 /** Игрок выбывает из текущего вопроса (кик / блок ведущим) */
 function dropFromQuestion(rt: Runtime, pid: string) {
   const s = rt.q
   if (!s) return
   s.queue = s.queue.filter(x => x !== pid)
-  if (s.answering === pid && (s.step === 'answering' || s.step === 'betting')) newWindow(rt)
+  const active = (s.answering === pid && (s.step === 'answering' || s.step === 'betting')) || (s.chooser === pid && s.step === 'passing')
+  if (active && awaitAssign(rt)) { /* ждём, кого назначит ведущий */ }
+  else if (s.answering === pid && (s.step === 'answering' || s.step === 'betting')) newWindow(rt)
   else if (s.chooser === pid && s.step === 'passing') { s.chooser = null; newWindow(rt) }
   else if (s.correct === pid && s.step === 'swapping') reveal(rt)
   revealIfExhausted(rt)
@@ -344,7 +365,8 @@ function checkExpect(rt: Runtime, p: any) {
   const e = p?.expect
   if (!e) return
   const s = rt.q
-  if (!s || s.id !== e.qid || s.window !== e.window || (e.answering !== undefined && s.answering !== e.answering) || (e.step !== undefined && s.step !== e.step))
+  if (e.qid === null && !s) return // команда с таблицы: открытого вопроса быть не должно
+  if (!s || s.id !== e.qid || (e.window !== undefined && s.window !== e.window) || (e.answering !== undefined && s.answering !== e.answering) || (e.step !== undefined && s.step !== e.step))
     fail('Состояние уже изменилось — проверьте экран')
 }
 
@@ -361,8 +383,15 @@ function openQuestion(rt: Runtime, qid: string) {
     buzzes: [], queue: [], answering: null, answeringSince: null, chooser: null, blocked: [], bet: null,
     hintShown: false, correct: null, wrongs: [], grabber: null, grabWindow: null, grabSkipped: false,
   }
-  if (hasModifier(rt, f.q)) rt.q.step = 'grab'
   logEvent(rt.id, 'open', { qid })
+  if (!hasModifier(rt, f.q)) return
+  if (!f.q.instant) { rt.q.step = 'grab'; return }
+  // Без розыгрыша. Личный модификатор сразу получает тот, кто выбрал вопрос; остальные действуют для всех — просто открываем кнопки
+  if (!needsOwner(rules(rt, f.q))) { rt.q.grabSkipped = true; return }
+  const picker = findPlayer(rt, rt.lastCorrect)
+  if (picker) return grabModifier(rt, picker.id)
+  rt.q.step = 'grab'
+  rt.q.grabAssign = true
 }
 
 function nextQuestion(rt: Runtime) {
@@ -393,6 +422,7 @@ function buzz(rt: Runtime, pid: string, window: number): boolean {
   const q = curQuestion(rt)
   const rec: BuzzRec = { playerId: pid, at: now, ms: now - s.windowOpenedAt, window: s.window, simultaneous: false }
   if (s.step === 'grab') {
+    if (s.grabAssign) return false // розыгрыша нет: игрока назначает ведущий
     s.buzzes.push(rec)
     logEvent(rt.id, 'buzz', { qid: s.id, ...rec })
     grabModifier(rt, pid)
@@ -431,6 +461,9 @@ function judge(rt: Runtime, ok: boolean, p: any) {
   const r = rules(rt, q)
   if (ok) {
     addScore(rt, [{ playerId: pid, delta: pts, reason: `Верно: ${q.title || 'вопрос'}` }])
+    // «Отменить» должно вернуть и того, кто выбирал: от этого зависит, кому достанется вопрос без розыгрыша
+    const ev = rt.scoreLog[rt.scoreLog.length - 1]
+    if (pts && ev?.playerId === pid) ev.picker = { from: rt.lastCorrect, to: pid }
     s.correct = pid
     rt.lastCorrect = pid
     if (r.swap) {
@@ -533,8 +566,12 @@ function hostAction(rt: Runtime, a: string, p: any): void | false {
       else rt.phase = 'board'
       return
     }
-    case 'open': return openQuestion(rt, String(p?.qid))
-    case 'next': return nextQuestion(rt)
+    case 'open':
+      checkExpect(rt, p) // второй клик по клетке не должен начислить ± баллы без розыгрыша ещё раз
+      return openQuestion(rt, String(p?.qid))
+    case 'next':
+      checkExpect(rt, p) // двойной клик не должен проскочить вопрос
+      return nextQuestion(rt)
     case 'close':
       if (rt.phase !== 'question') fail('Нет открытого вопроса')
       rt.q = null
@@ -577,6 +614,11 @@ function hostAction(rt: Runtime, a: string, p: any): void | false {
       giveAnswer(rt, pid)
       return
     }
+    case 'setPicker': {
+      // Кто выбирает следующий вопрос (по умолчанию — последний верно ответивший)
+      rt.lastCorrect = p?.playerId ? player(rt, String(p.playerId)).id : null
+      return
+    }
     case 'skipGrab': {
       // Не разыгрывать модификатор: вопрос открывается всем, модификатор достаётся первому нажавшему
       const s = rt.q ?? fail('Нет вопроса')
@@ -596,6 +638,7 @@ function hostAction(rt: Runtime, a: string, p: any): void | false {
       s.correct = null
       s.bet = null
       s.blocked = []
+      if (awaitAssign(rt)) return
       newWindow(rt)
       if (!s.grabber && !s.grabSkipped && hasModifier(rt, q)) s.step = 'grab' // модификатор ещё никто не забрал
       return
@@ -633,6 +676,7 @@ function hostAction(rt: Runtime, a: string, p: any): void | false {
         e.undone = true
         const pl = rt.players.find(x => x.id === e.playerId)
         if (pl) pl.score -= e.delta
+        if (e.picker && rt.lastCorrect === e.picker.to) rt.lastCorrect = findPlayer(rt, e.picker.from)?.id ?? null
         // откат раскрытия в финале: игрока можно раскрыть заново
         if (e.finalPid && rt.final) {
           rt.final.revealed = rt.final.revealed.filter(x => x !== e.finalPid)
@@ -651,6 +695,7 @@ function hostAction(rt: Runtime, a: string, p: any): void | false {
       for (const m of [...rt.peers.values()]) {
         if (m.playerId === pl.id) { send(m.peer, { t: 'kicked' }); rt.peers.delete(m.peer.id); peerIndex.delete(m.peer.id) }
       }
+      if (rt.lastCorrect === pl.id) rt.lastCorrect = null
       if (rt.q) dropFromQuestion(rt, pl.id)
       if (rt.final) {
         rt.final.participants = rt.final.participants.filter(x => x !== pl.id)
@@ -742,7 +787,7 @@ function hostAction(rt: Runtime, a: string, p: any): void | false {
       return
     }
     case 'media': {
-      // Звук играет на экране: ведущий запускает, ставит на паузу или перематывает в начало
+      // Звук и видео играют на экране: ведущий запускает, ставит на паузу или перематывает в начало
       if (rt.phase !== 'question' && rt.phase !== 'final') fail('Сейчас нет вопроса')
       const cmd = p?.cmd
       const track = p?.track
@@ -826,16 +871,19 @@ function buildView(rt: Runtime, role: PeerMeta['role'], me: string | null): Sess
         body: showText ? q.body : null,
         image: showText ? (q.image || null) : null,
         audio: showText ? (q.audio || null) : null,
+        video: showText ? (q.video || null) : null,
         points: q.points,
         value: secret ? q.points : questionValue(q.points, rulesOf(q.modifier, rt.data.kinds), s.bet),
         modifier: secret ? 'none' : q.modifier,
         kind,
         grabber: s.grabber ?? null,
+        instant: !!q.instant,
         grabWindow: s.grabWindow === s.window,
         bonus: kind?.rules.bonus ? bonusOf(q) : null,
         answer: showAnswer ? q.answer : null,
         answerImage: showAnswer ? (q.answerImage || null) : null,
         answerAudio: showAnswer ? (q.answerAudio || null) : null,
+        answerVideo: showAnswer ? (q.answerVideo || null) : null,
         hint: isHost || (s.hintShown && !secret) ? (q.hint || null) : null,
         step: s.step,
         answering: s.answering,
@@ -876,9 +924,10 @@ function buildView(rt: Runtime, role: PeerMeta['role'], me: string | null): Sess
             body: hideText ? null : fq.body,
             image: hideText ? null : (fq.image || null),
             audio: hideText ? null : (fq.audio || null),
+            video: hideText ? null : (fq.video || null),
             ...(isHost || (f.step === 'reveal' && (role === 'screen' || rt.settings.showAnswerOnPhone))
-              ? { answer: fq.answer, answerImage: fq.answerImage || null, answerAudio: fq.answerAudio || null }
-              : { answer: null, answerImage: null, answerAudio: null }),
+              ? { answer: fq.answer, answerImage: fq.answerImage || null, answerAudio: fq.answerAudio || null, answerVideo: fq.answerVideo || null }
+              : { answer: null, answerImage: null, answerAudio: null, answerVideo: null }),
           }
         : null,
       participants: f.participants,
