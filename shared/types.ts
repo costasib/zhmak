@@ -4,12 +4,12 @@ export type Modifier = 'none' | 'pass' | 'swap' | 'bet' | 'approx' | 'hint' | 'b
 
 export const MODIFIERS: { value: Modifier; label: string; short: string; help: string }[] = [
   { value: 'none', label: 'Обычный', short: '', help: '' },
-  { value: 'pass', label: 'Передай вопрос', short: 'Передай', help: 'Нажавший первым отдаёт вопрос другому игроку, отвечает тот' },
+  { value: 'pass', label: 'Передай вопрос', short: 'Передай', help: 'Получивший модификатор отдаёт вопрос другому игроку, отвечает тот' },
   { value: 'swap', label: 'Обмен баллами', short: 'Обмен', help: 'Ответивший верно может поменяться счётом с любым игроком' },
-  { value: 'bet', label: 'Вопрос со ставкой', short: 'Ставка', help: 'Нажавший первым делает ставку и отвечает на неё' },
+  { value: 'bet', label: 'Вопрос со ставкой', short: 'Ставка', help: 'Получивший модификатор делает ставку и отвечает на вопрос' },
   { value: 'approx', label: 'Приблизительный ответ', short: '≈ Ответ', help: 'Засчитываются близкие ответы' },
   { value: 'hint', label: 'С подсказкой', short: 'Подсказка', help: 'Отвечающий может взять подсказку (1 раз за игру)' },
-  { value: 'bonus', label: 'Бонус / штраф баллами', short: '±Баллы', help: 'Забравший модификатор сразу получает или теряет баллы' },
+  { value: 'bonus', label: 'Бонус / штраф баллами', short: '±Баллы', help: 'Получивший модификатор сразу получает или теряет баллы' },
 ]
 
 export const MODIFIER_VALUES: string[] = MODIFIERS.map(m => m.value)
@@ -123,11 +123,14 @@ export interface Question {
   body: string
   image: string
   audio?: string // звук к вопросу: играет на экране
+  video?: string // видео к вопросу: играет на экране (вместо звука, если заданы оба)
   answer: string
   answerImage?: string // картинка к ответу
   answerAudio?: string // звук к ответу
+  answerVideo?: string // видео к ответу
   points: number
   modifier: string // Modifier или 'k:<id>' вида из библиотеки
+  instant?: boolean // модификатор применяется сразу, без розыгрыша «кто первый нажмёт»
   hint: string
   bonus?: number // для модификатора «± баллы»: сколько получает (>0) или теряет (<0) забравший
 }
@@ -141,15 +144,20 @@ export function bonusOf(q: Pick<Question, 'bonus'>): number {
   return Number.isFinite(n) ? Math.max(-BONUS_MAX, Math.min(BONUS_MAX, n)) : 0
 }
 
-/** В вопросе есть что показать (текст, картинка или звук) */
-export const hasContent = (q: Pick<Question, 'title' | 'body' | 'image' | 'audio'>): boolean => !!(q.title.trim() || q.body.trim() || q.image || q.audio)
+/** В вопросе есть что показать (текст, картинка, звук или видео) */
+export const hasContent = (q: Pick<Question, 'title' | 'body' | 'image' | 'audio' | 'video'>): boolean => !!(q.title.trim() || q.body.trim() || q.image || q.audio || q.video)
 
-/** У вопроса есть ответ: текст, картинка или звук */
-export const hasAnswer = (q: Pick<Question, 'answer' | 'answerImage' | 'answerAudio'>): boolean => !!(q.answer.trim() || q.answerImage || q.answerAudio)
+/** Модификатор достаётся конкретному игроку (передача, ставка, ± баллы): без розыгрыша его получает выбравший вопрос */
+export const needsOwner = (r: KindRules): boolean => r.flow !== 'buzz' || r.bonus
+
+/** У вопроса есть ответ: текст, картинка, звук или видео */
+export const hasAnswer = (q: Pick<Question, 'answer' | 'answerImage' | 'answerAudio' | 'answerVideo'>): boolean => !!(q.answer.trim() || q.answerImage || q.answerAudio || q.answerVideo)
 
 /** Загруженный файл: только наши /uploads/<имя> */
 export const isUploadUrl = (v: unknown): v is string => typeof v === 'string' && /^\/uploads\/[\w-]+\.[a-z0-9]+$/.test(v)
 export const isAudioUrl = (v: unknown): v is string => isUploadUrl(v) && /\.(mp3|ogg|wav|m4a|flac)$/.test(v)
+export const isVideoUrl = (v: unknown): v is string => isUploadUrl(v) && /\.(mp4|webm)$/.test(v)
+export const VIDEO_MAX_MB = 100
 export const isImageUrl = (v: unknown): v is string => isUploadUrl(v) && /\.(jpg|png|webp|gif)$/.test(v)
 
 export interface Theme {
@@ -215,7 +223,7 @@ export function uid(len = 10): string {
 }
 
 export function emptyQuestion(points = DEFAULT_POINTS_STEP): Question {
-  return { id: uid(), title: '', body: '', image: '', audio: '', answer: '', answerImage: '', answerAudio: '', points, modifier: 'none', hint: '' }
+  return { id: uid(), title: '', body: '', image: '', audio: '', video: '', answer: '', answerImage: '', answerAudio: '', answerVideo: '', points, modifier: 'none', hint: '' }
 }
 
 export function emptyTheme(): Theme {
@@ -308,6 +316,7 @@ export interface QuestionView {
   body: string | null
   image: string | null
   audio: string | null
+  video: string | null
   points: number // номинал
   value: number // сколько стоит ответ сейчас: с учётом ставки и множителя
   modifier: string
@@ -315,6 +324,7 @@ export interface QuestionView {
   answer: string | null
   answerImage: string | null
   answerAudio: string | null
+  answerVideo: string | null
   hint: string | null
   step: QStep
   answering: string | null
@@ -329,6 +339,7 @@ export interface QuestionView {
   correct: string | null
   wrongs: string[]
   grabber: string | null // кто забрал модификатор
+  instant: boolean // модификатор без розыгрыша; на шаге grab это значит, что игрока назначает ведущий
   grabWindow: boolean // текущее окно — окно розыгрыша модификатора (очередь на ответ в нём не собирается)
   bonus: number | null // ± баллы модификатора (экрану и игрокам — только после розыгрыша)
 }
@@ -338,8 +349,8 @@ export interface FinalView {
   themes: { title: string; available: boolean }[]
   themeIdx: number | null
   question: {
-    title: string | null; body: string | null; image: string | null; audio: string | null
-    answer: string | null; answerImage: string | null; answerAudio: string | null
+    title: string | null; body: string | null; image: string | null; audio: string | null; video: string | null
+    answer: string | null; answerImage: string | null; answerAudio: string | null; answerVideo: string | null
   } | null
   participants: string[]
   betsIn: string[]
@@ -370,10 +381,10 @@ export interface SessionView {
   scoreLog: { id: string; playerId: string; delta: number; reason: string; at: number; undone: boolean }[]
   questionNo: number
   totalQuestions: number
-  media: MediaCmd | null // последняя команда ведущего для звука на экране
+  media: MediaCmd | null // последняя команда ведущего для звука и видео на экране
 }
 
-/** Управление звуком на экране с пульта ведущего. seq растёт с каждой командой */
+/** Управление звуком и видео на экране с пульта ведущего. seq растёт с каждой командой */
 export interface MediaCmd { seq: number; cmd: 'play' | 'pause' | 'restart'; track: 'q' | 'a' }
 
 export type ClientMsg =

@@ -73,7 +73,7 @@ function twoStep(key: string, fn: () => void) {
 
 function openCell(c: { id: string; played: boolean }) {
   if (c.played && !confirm('Этот вопрос уже сыгран. Открыть снова?')) return
-  act('open', { qid: c.id })
+  act('open', { qid: c.id, expect: { qid: null } })
 }
 
 const hostBet = ref<number | ''>('')
@@ -134,6 +134,12 @@ const showLog = ref(false)
             @click="switchRound(i)"
           >{{ r.title || `Раунд ${i + 1}` }}{{ r.kind === 'final' ? ' 🏁' : '' }}</button>
           <span class="spacer" />
+          <label v-if="s.phase === 'board' || s.phase === 'question'" class="muted row" style="gap:6px" title="По умолчанию — последний верно ответивший. Спецвопрос без розыгрыша достанется этому игроку">Выбирает:
+            <select class="input picker" :value="s.lastCorrect ?? ''" @change="act('setPicker', { playerId: ($event.target as HTMLSelectElement).value || null })">
+              <option value="">— не задан —</option>
+              <option v-for="p in s.players" :key="p.id" :value="p.id">{{ p.nick }}</option>
+            </select>
+          </label>
           <button v-if="s.phase !== 'results'" class="btn sm" @click="twoStep('end', () => act('end'))">{{ armed === 'end' ? 'Точно завершить?' : 'Завершить игру → итоги' }}</button>
         </div>
 
@@ -156,8 +162,7 @@ const showLog = ref(false)
           <div class="row">
             <h2 style="margin:0">{{ s.rounds[s.roundIdx]?.title }}</h2>
             <span class="spacer" />
-            <span v-if="s.lastCorrect" class="muted">Выбирает: <b style="color:var(--accent)">{{ nick(s.lastCorrect) }}</b></span>
-            <button class="btn primary" @click="act('next')">Следующий по порядку →</button>
+            <button class="btn primary" @click="act('next', { expect: { qid: null } })">Следующий по порядку →</button>
           </div>
           <div class="board">
             <div v-for="(t, ti) in s.board" :key="ti" class="brow">
@@ -180,23 +185,23 @@ const showLog = ref(false)
             <span class="spacer" />
             <span class="muted small">вопрос {{ s.questionNo }} / {{ s.totalQuestions }}</span>
           </div>
-          <QuestionContent :title="q.title" :body="q.body" :image="q.image" size="host" />
-          <HostAudio :question="q.audio" :answer="q.answerAudio" @cmd="act('media', $event)" />
+          <QuestionContent :title="q.title" :body="q.body" :image="q.image" :video="q.video" size="host" />
+          <HostAudio :question="q.video || q.audio" :answer="q.answerVideo || q.answerAudio" :revealed="q.step === 'revealed' || q.step === 'swapping'" @cmd="act('media', $event)" />
           <div v-if="q.kind" class="small muted">{{ q.kind.help || '' }}<span v-if="q.kind.custom"> · правила: {{ describeRules(q.kind.rules) }}</span></div>
-          <div class="ans"><AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" size="host" /></div>
+          <div class="ans"><AnswerContent :answer="q.answer" :image="q.answerImage" :audio="q.answerAudio" :video="q.answerVideo" size="host" /></div>
           <div v-if="q.kind?.rules.hint" class="small">💡 Подсказка: {{ q.hint }}
             <button v-if="q.step !== 'revealed' && q.step !== 'grab'" class="btn sm" @click="act('showHint')">Показать всем</button>
           </div>
 
           <!-- Состояние и главные кнопки -->
           <div v-if="q.grabber" class="grabbed">
-            ⚡ Модификатор забрал(а) <b>{{ nick(q.grabber) }}</b>
+            ⚡ {{ q.instant ? 'Модификатор играет' : 'Модификатор забрал(а)' }} <b>{{ nick(q.grabber) }}</b>
             <span v-if="q.bonus" :class="q.bonus < 0 ? 'neg' : 'pos'"> · {{ fmtScore(q.bonus) }}</span>
           </div>
           <div class="state">
             <template v-if="q.step === 'grab'">
-              <div class="stline grab">⚡ Розыгрыш модификатора — кто первый нажмёт, тот заберёт</div>
-              <div class="small muted">Игроки видят только «Модификатор»; вопрос и его вид откроются после нажатия.<span v-if="q.bonus"> Забравший получит {{ fmtScore(q.bonus) }}.</span></div>
+              <div class="stline grab">{{ q.instant ? '⚡ Кто играет этот вопрос? Выберите игрока' : '⚡ Розыгрыш модификатора — кто первый нажмёт, тот заберёт' }}</div>
+              <div class="small muted">{{ q.instant ? 'Розыгрыша у вопроса нет, а кто его выбрал — неизвестно. Вопрос откроется после назначения.' : 'Игроки видят только «Модификатор»; вопрос и его вид откроются после нажатия.' }}<span v-if="q.bonus"> Забравший получит {{ fmtScore(q.bonus) }}.</span></div>
               <div class="row"><span class="small muted">Отдать игроку:</span>
                 <button v-for="p in s.players" :key="p.id" class="btn sm" @click="act('setAnswering', { playerId: p.id, expect: { qid: q.id, window: q.window, step: 'grab' } })">{{ p.nick }}</button>
                 <button v-if="!q.kind?.rules.bonus" class="btn sm ghost" title="Вопрос откроется всем, модификатор достанется тому, кто первым нажмёт" @click="act('skipGrab')">Не разыгрывать — открыть вопрос</button>
@@ -243,10 +248,10 @@ const showLog = ref(false)
           <div class="row">
             <button v-if="q.step !== 'revealed' && q.step !== 'swapping'" class="btn" @click="act('reveal')">Показать ответ</button>
             <button v-if="q.blocked.length" class="btn" @click="act('unblock')">Сбросить блок ({{ q.blocked.length }})</button>
-            <button v-if="q.step === 'revealed' && (q.title || q.body || q.image || q.audio)" class="btn sm ghost" @click="act('reopen')">Переоткрыть нажатия</button>
+            <button v-if="q.step === 'revealed' && (q.title || q.body || q.image || q.audio || q.video)" class="btn sm ghost" @click="act('reopen')">Переоткрыть нажатия</button>
             <span class="spacer" />
             <button class="btn" @click="act('close')">← К таблице</button>
-            <button class="btn primary" @click="act('next')">Следующий →</button>
+            <button class="btn primary" @click="act('next', { expect: { qid: q.id } })">Следующий →</button>
           </div>
 
           <!-- Журнал нажатий -->
@@ -280,9 +285,9 @@ const showLog = ref(false)
           <template v-else>
             <div>Тема: <b>{{ f.themes[f.themeIdx!]?.title }}</b></div>
             <div v-if="f.question" class="col" style="gap:6px">
-              <QuestionContent :title="f.question.title" :body="f.question.body" :image="f.question.image" size="host" />
-              <HostAudio :question="f.question.audio" :answer="f.question.answerAudio" @cmd="act('media', $event)" />
-              <div class="ans"><AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" size="host" /></div>
+              <QuestionContent :title="f.question.title" :body="f.question.body" :image="f.question.image" :video="f.question.video" size="host" />
+              <HostAudio :question="f.question.video || f.question.audio" :answer="f.question.answerVideo || f.question.answerAudio" :revealed="f.step === 'reveal'" @cmd="act('media', $event)" />
+              <div class="ans"><AnswerContent :answer="f.question.answer" :image="f.question.answerImage" :audio="f.question.answerAudio" :video="f.question.answerVideo" size="host" /></div>
             </div>
             <table class="ftable">
               <thead><tr><th>Игрок</th><th>Счёт</th><th>Ставка</th><th>Ответ</th><th>Вердикт</th><th /></tr></thead>
@@ -389,6 +394,7 @@ const showLog = ref(false)
 .qr { width: 200px; flex: none; background: #fff; border-radius: 12px; padding: 8px; }
 .qr :deep(svg) { display: block; width: 100%; height: auto; }
 
+.picker { width: auto; max-width: 200px; padding: 6px 10px; color: var(--accent); font-weight: 700; }
 .board { display: flex; flex-direction: column; gap: 6px; overflow-x: auto; }
 .brow { display: flex; gap: 6px; }
 .bt { width: 200px; flex: none; background: #1a2a5c; border-radius: 8px; padding: 8px 10px; font-weight: 600; font-size: 14px; display: flex; align-items: center; }
